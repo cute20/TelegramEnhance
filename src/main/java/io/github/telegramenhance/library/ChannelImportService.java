@@ -1,6 +1,9 @@
 package io.github.telegramenhance.library;
 
+import static io.github.telegramenhance.library.ResourceModels.postKey;
+
 import io.github.telegramenhance.library.ChannelImportModels.*;
+import io.github.telegramenhance.library.ChannelHistoryModels.HistoryPage;
 import io.github.telegramenhance.library.ResourceModels.Post;
 import io.github.telegramenhance.telegram.ChannelReader;
 import io.github.telegramenhance.telegram.ResourceReader;
@@ -40,14 +43,19 @@ public final class ChannelImportService {
         });
     }
 
-    public CompletableFuture<ChannelHistoryModels.HistoryPage> historyPage(String channelId, String cursor) {
+    public CompletableFuture<HistoryPage> historyPage(String channelId, String cursor) {
         requireId(channelId, false);
         return read(session -> {
             var page = channels.historyPage(channelId, cursor);
             if (page == null || page.channel() == null || !channelId.equals(page.channel().id())) {
                 throw new IllegalArgumentException("频道历史身份不一致，请重新浏览");
             }
-            return page;
+            requireCurrent(session);
+            var keys = page.items().stream().map(item -> candidateKey(session, channelId, item)).toList();
+            var indexed = repository.visiblePostKeys(session.account(), keys);
+            var candidates = page.items().stream().filter(item -> !indexed.contains(candidateKey(session, channelId, item))).toList();
+            return new HistoryPage(page.channel(), candidates, page.scope(), page.limit(), page.nextCursor(),
+                    page.exhausted(), page.hasMore(), page.warnings());
         });
     }
 
@@ -59,13 +67,17 @@ public final class ChannelImportService {
             requirePost(post, session, channelId);
             boolean created = !repository.containsPost(session.account(), post.key());
             requireCurrent(session);
-            repository.savePost(post);
+            repository.addPost(post);
             requireCurrent(session);
             Post stored = repository.detail(post.key(), 1, 0).post();
             requirePost(stored, session, channelId);
             if (!post.key().equals(stored.key())) throw new IllegalArgumentException("主帖保存身份不一致，请刷新本机索引");
             return new ImportResult(stored, created);
         });
+    }
+
+    private static String candidateKey(Session session, String channelId, Candidate candidate) {
+        return postKey(session.account(), channelId, candidate.messageId(), candidate.albumId());
     }
 
     private <T> CompletableFuture<T> read(Function<Session, T> action) {

@@ -19,6 +19,12 @@ public final class LibraryCatalogService {
         this.repository = repository; this.telegram = telegram;
     }
     public List<Channel> channels() { return read(repository::channels); }
+    public void hidePost(String key) {
+        read(account -> {
+            repository.hidePost(account, key);
+            return null;
+        });
+    }
     public CatalogPage catalog(List<String> channels, String tags, String keywords, int limit, int offset) {
         var query = PostSearch.parse(channels, tags, keywords);
         return read(account -> repository.catalog(account, query, limit, offset));

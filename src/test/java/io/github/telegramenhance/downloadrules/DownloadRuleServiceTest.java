@@ -167,6 +167,30 @@ class DownloadRuleServiceTest {
         assertEquals(1,v.summary().media());assertEquals(0,v.summary().errors());assertEquals("DONE",f.repository.getPost(v.rule(),target.key()).state());
         assertEquals(List.of(),v.rule().input().types());verify(f.posts,never()).downloadComments(any(),nullable(String.class),anyLong(),any());verifyNoInteractions(f.channels);
     }}
+    @Test void channelRuleQueuesVerifiedMainMediaEvenWhenSelectedCommentsAreUnavailable() throws Exception {
+        try (var f = new Fixture()) {
+            var base = post(100, "body");
+            var attachment = new Media("1:-1001:100:0", base.mainMessages().getFirst(),
+                    "MAIN", "DOCUMENT", "main.bin", 3, "");
+            var target = new Post(base.key(), base.accountId(), base.channelId(), base.channelTitle(),
+                    base.mainMessageId(), base.title(), base.text(), base.albumId(), base.mainMessages(),
+                    List.of(attachment), null, null, List.of(), false, "UNAVAILABLE",
+                    List.of("讨论线程不可读取或未开放评论；主帖已读取，评论范围尚不可用。"),
+                    base.albumEvidence(), "COMPLETE");
+            f.queue(target);
+            var input = new Input("sample", "@synthetic", "", "", List.of("DOCUMENT"),
+                    true, f.root.toString(), ALL);
+            var rule = f.enable(f.create(input));
+            rule = f.until(rule, view -> view.summary().media() == 1, false);
+
+            var task = f.downloads.list("1", 50, 0).getFirst();
+            assertEquals(attachment, task.items().getFirst().file().media());
+            assertEquals("DOWNLOADING", rule.state());
+            assertEquals(1, rule.summary().errors(), "Unavailable comments remain eligible for review");
+            assertEquals(0, rule.summary().commentPages());
+            verify(f.posts, never()).downloadComments(any(), nullable(String.class), anyLong(), any());
+        }
+    }
     @Test void singlePostFilterOrEmptyRangeIsRejectedBeforeAnyNativeCall()throws Exception {try(var f=new Fixture()){
         var i=f.postInput(List.of("DOCUMENT"),false);
         assertThrows(IllegalArgumentException.class,()->f.create(new Input("",i.source(),"tag","",i.types(),false,i.targetDirectory(),ALL,"POST")));

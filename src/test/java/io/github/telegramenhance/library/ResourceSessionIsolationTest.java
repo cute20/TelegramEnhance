@@ -59,6 +59,7 @@ class ResourceSessionIsolationTest {
                     };
                     assertThrows(ExecutionException.class, () -> await(result));
                     verify(f.repository, never()).savePost(any());
+                    verify(f.repository, never()).addPost(any());
                     verify(f.repository, never()).savePage(any());
                 }
             }

@@ -1,5 +1,6 @@
 package io.github.telegramenhance.telegram;
 
+import io.github.telegramenhance.library.ResourceModels;
 import io.github.telegramenhance.library.ResourceModels.*;
 import it.tdlight.jni.TdApi;
 import java.net.URI;
@@ -223,7 +224,8 @@ public class ResourceReader {
     }
     private static List<String> distinct(List<String> values) { return List.copyOf(new LinkedHashSet<>(values)); }
     private static String postKey(String accountId, long chatId, long messageId, long albumId) {
-        return accountId + ":" + chatId + ":" + (albumId == 0 ? messageId : "album:" + albumId);
+        return ResourceModels.postKey(accountId, Long.toString(chatId),
+                Long.toString(messageId), Long.toString(albumId));
     }
     private List<MessageRef> references(List<TdApi.Message> messages, boolean inThread) {
         // Resolve links concurrently for the bounded set of main members or at most 50 comments,

@@ -37,4 +37,4 @@ watch([() => props.version, () => props.context], (_next, previous) => {
 onBeforeUnmount(() => { disposed = true; observationGeneration++; observer?.disconnect(); observer = undefined })
 </script>
 <template><div class="infinite-load"><div ref="sentinel" class="scroll-sentinel" aria-hidden="true" /><span v-if="busy" role="status">{{ loadingLabel ?? '正在加载更多媒体…' }}</span><span v-else-if="hasMore && !blocked">继续向下滚动加载</span></div></template>
-<style scoped>.infinite-load{position:relative;text-align:center;color:#95a9b8;font-size:10px;line-height:1.9;padding:15px 0 4px}.scroll-sentinel{height:1px;width:100%;pointer-events:none}</style>
+<style scoped>.infinite-load{position:relative;text-align:center;color:var(--muted);font-size: var(--text-xs);line-height:1.9;padding:15px 0 4px}.scroll-sentinel{height:1px;width:100%;pointer-events:none}</style>

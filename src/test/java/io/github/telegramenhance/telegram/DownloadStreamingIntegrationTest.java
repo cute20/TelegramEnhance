@@ -22,6 +22,118 @@ class DownloadStreamingIntegrationTest {
     private static final int BLOCK=1024*1024, SIZE=2*BLOCK+17;
     @TempDir Path directory;
 
+    @Test void aCurrentBotReferenceDownloadsWithoutAReplayRecipeEvenWhenItsMessageWasRemoved()throws Exception{
+        try(var f=new Fixture()){
+            var store=new BotRecoveryStore(f.database,new io.github.telegramenhance.security.SecretProtector(){public String protect(String value){throw new AssertionError("No request should be invented");}public String unprotect(String value){throw new AssertionError("No stored request");}});
+            var recovery=mock(BotDownloadRecovery.class);when(recovery.configured(any())).thenAnswer(call->store.configured(call.getArgument(0)));
+            f.gateway.tailReady=true;f.gateway.failed=true;f.gateway.sourceMissingAfterFailure=true;
+            var task=f.create(store,null);assertFalse(store.configured(task));f.start();f.engine.enableBotRecovery(recovery);
+            await(()->f.fresh(task.id()).state().equals("COMPLETED"));
+            var done=f.repository.view(f.fresh(task.id()));assertEquals(1,done.completed());
+            assertArrayEquals(f.gateway.bytes,Files.readAllBytes(Path.of(done.items().getFirst().outputPath())));
+            assertEquals(1,f.gateway.requests.size());assertNull(f.repository.retry("1",task.id()));
+            verify(recovery,never()).recover(any(),anyLong(),any());
+        }
+    }
+
+    @Test void aRefreshedStartHandleBecomesTheOwnedCacheBeforeAnotherPauseOrCleanup()throws Exception{
+        try(var f=new Fixture()){
+            f.gateway.newStartHandle=true;var task=f.create();f.start();
+            await(()->f.fresh(task.id()).items().getFirst().writtenBytes()==BLOCK);
+            var owner=f.database.read(c->{try(var q=c.prepareStatement("SELECT file_id FROM download_cache_owned WHERE account_id='1' AND unique_id='stable'")){try(var r=q.executeQuery()){return r.next()?r.getInt(1):0;}}});
+            assertEquals(27,owner);f.repository.pause("1",task.id());
+        }
+    }
+
+    @Test void replacingAMissingBotSourceContinuesTheOriginalTargetPrefixAndPublishesExactBytes()throws Exception{
+        try(var f=new Fixture()){
+            f.gateway.failAfterFirstChunk=true;f.gateway.sourceMissingAfterFailure=true;
+            var recovery=mock(BotDownloadRecovery.class);when(recovery.configured(any())).thenReturn(true);
+            when(recovery.recover(any(),eq(1L),any())).thenAnswer(call->{f.gateway.sourceMissingAfterFailure=false;f.gateway.tailReady=true;f.gateway.recoveredMessage=true;return true;});
+            when(recovery.source(any(),any())).thenAnswer(call->{
+                if(!f.gateway.recoveredMessage)return null;
+                var ref=new MessageRef("71","201",null);var media=new Media("1:71:201:0",ref,"BOT","DOCUMENT","stream.bin",SIZE,"");
+                var post=new Post("bot:72:71:202","1","71","bot","202","stream","",null,List.of(ref),List.of(media),null,null,List.of(),false,"PARTIAL",List.of());
+                return new BotRecoveryStore.Source(post,new FrozenFile(media,"stable",SIZE,"stream.bin",new BotFileReference(27,"new-private-reference")));
+            });
+            var task=f.create();f.start();f.engine.enableBotRecovery(recovery);
+            await(()->f.fresh(task.id()).state().equals("COMPLETED"));
+            var done=f.repository.view(f.fresh(task.id()));assertEquals(1,done.completed());
+            assertArrayEquals(f.gateway.bytes,Files.readAllBytes(Path.of(done.items().getFirst().outputPath())));
+            assertEquals(List.of(0L,(long)BLOCK),f.gateway.requests.stream().map(request->request.offset).toList());
+            verify(recovery,times(1)).recover(any(),eq(1L),any());
+        }
+    }
+
+    @Test void aReadableButRepeatedlyRejectedBotSourceIsReacquiredAtTheWrittenOffset()throws Exception{
+        assertReadableButRejectedBotSourceIsReacquired(false);
+    }
+    @Test void aMissingResourceParameterStopsTheIneffectiveRecoveryLoopButKeepsItsWrittenPrefix()throws Exception{
+        try(var f=new Fixture()){
+            f.gateway.failAfterFirstChunk=true;f.gateway.sourceMissingAfterFailure=true;
+            var recovery=mock(BotDownloadRecovery.class);when(recovery.configured(any())).thenReturn(true);
+            when(recovery.recover(any(),eq(1L),any())).thenThrow(new BotRecoveryStore.ResourceRequestRequired());
+            var task=f.create();f.start();f.engine.enableBotRecovery(recovery);
+            await(()->f.fresh(task.id()).state().equals("FAILED"));
+            var failed=f.fresh(task.id());assertEquals(BLOCK,failed.items().getFirst().writtenBytes());
+            assertNull(f.repository.retry("1",task.id()));assertTrue(failed.error().contains("资源入口"));
+            verify(recovery,times(1)).recover(any(),eq(1L),any());assertEquals(1,f.gateway.requests.size());
+        }
+    }
+
+    @Test void anAbsentRecoveryRecipeDoesNotScheduleEndlessRetriesAgainstADeletedBotMessage()throws Exception{
+        try(var f=new Fixture()){
+            f.gateway.failAfterFirstChunk=true;f.gateway.sourceMissingAfterFailure=true;
+            var recovery=mock(BotDownloadRecovery.class);when(recovery.configured(any())).thenReturn(false);
+            var task=f.create();f.start();f.engine.enableBotRecovery(recovery);
+            await(()->f.fresh(task.id()).state().equals("FAILED"));
+            var failed=f.fresh(task.id());assertEquals(BLOCK,failed.items().getFirst().writtenBytes());
+            assertNull(f.repository.retry("1",task.id()));assertTrue(failed.error().contains("资源入口"));
+            verify(recovery,never()).recover(any(),anyLong(),any());assertEquals(1,f.gateway.requests.size());
+        }
+    }
+
+    @Test void aReadableButRepeatedlyRejectedFinalReceiptIsReacquiredWithoutRewritingTheCheckpoint()throws Exception{
+        assertReadableButRejectedBotSourceIsReacquired(true);
+    }
+
+    private void assertReadableButRejectedBotSourceIsReacquired(boolean fullCache)throws Exception{
+        try(var f=new Fixture()){
+            f.gateway.failStarts=true;f.gateway.tailReady=fullCache;
+            var recovery=mock(BotDownloadRecovery.class);when(recovery.configured(any())).thenReturn(true);
+            when(recovery.recover(any(),eq(1L),any())).thenAnswer(call->{
+                assertEquals(fullCache?SIZE:BLOCK,f.fresh(((Task)call.getArgument(0)).id()).items().getFirst().writtenBytes());
+                f.gateway.failStarts=false;f.gateway.tailReady=true;f.gateway.recoveredMessage=true;f.gateway.newStartHandle=true;return true;
+            });
+            when(recovery.source(any(),any())).thenAnswer(call->{
+                if(!f.gateway.recoveredMessage)return null;
+                var ref=new MessageRef("71","201",null);var media=new Media("1:71:201:0",ref,"BOT","DOCUMENT","stream.bin",SIZE,"");
+                var post=new Post("bot:72:71:202","1","71","bot","202","stream","",null,List.of(ref),List.of(media),null,null,List.of(),false,"PARTIAL",List.of());
+                return new BotRecoveryStore.Source(post,new FrozenFile(media,"stable",SIZE,"stream.bin",new BotFileReference(27,"new-private-reference")));
+            });
+            var task=f.create();f.start();f.engine.enableBotRecovery(recovery);
+            await(()->f.fresh(task.id()).state().equals("COMPLETED"));
+            var done=f.repository.view(f.fresh(task.id()));assertEquals(1,done.completed());
+            assertArrayEquals(f.gateway.bytes,Files.readAllBytes(Path.of(done.items().getFirst().outputPath())));
+            long offset=fullCache?0:BLOCK;
+            assertEquals(List.of(0L,offset,offset),f.gateway.requests.stream().map(request->request.offset).toList());
+            assertEquals(List.of(0L,(long)BLOCK,2L*BLOCK),f.gateway.readOffsets);
+            verify(recovery,times(1)).recover(any(),eq(1L),any());
+        }
+    }
+
+    @Test void aReadableProtectedChannelOriginalPassesPreparationAndPublishesItsVerifiedBytes()throws Exception{
+        try(var f=new Fixture()){
+            f.gateway.ordinaryChannel=true;f.gateway.tailReady=true;
+            var task=f.createChannel();assertTrue(f.gateway.requests.isEmpty());
+            f.start();await(()->f.fresh(task.id()).state().equals("COMPLETED"));
+            var done=f.repository.view(f.fresh(task.id()));
+            assertEquals(1,done.completed());
+            assertArrayEquals(f.gateway.bytes,Files.readAllBytes(Path.of(done.items().getFirst().outputPath())));
+            assertEquals(List.of(0L),f.gateway.requests.stream().map(q->q.offset).toList());
+        }
+    }
+
     @Test void aLateReferenceFailureDrainsItsCachedPrefixAndRefreshesOnceAtTheWrittenOffset()throws Exception{
         try(var f=new Fixture()){
             f.gateway.failAfterFirstChunk=true;
@@ -184,10 +296,18 @@ class DownloadStreamingIntegrationTest {
         final DownloadFileReader reader=new DownloadFileReader(gateway,()->"1",()->1L,nativeClock::get);
         final TelegramService telegram=mock(TelegramService.class);DownloadEngine engine;
         Fixture(){when(telegram.accountId()).thenReturn("1");when(telegram.sessionGeneration()).thenReturn(1L);}
-        Task create(){
+        Task create(){return create(null,null);}
+        Task create(BotRecoveryStore recovery,String request){
             var ref=new MessageRef("71","101",null);var media=new Media("1:71:101:0",ref,"BOT","DOCUMENT","stream.bin",SIZE,"");
             var post=new Post("bot:72:71:101","1","71","synthetic","101","stream","",null,List.of(ref),List.of(media),null,null,List.of(),false,"PARTIAL",List.of());
-            return repository.create("1",UUID.randomUUID().toString(),"stream",post,directory.resolve("output"),List.of(new FrozenFile(media,"stable",SIZE,"stream.bin",new BotFileReference(7,"private-remote"))));
+            var files=List.of(new FrozenFile(media,"stable",SIZE,"stream.bin",new BotFileReference(7,"private-remote")));
+            return recovery==null?repository.create("1",UUID.randomUUID().toString(),"stream",post,directory.resolve("output"),files)
+                :repository.createBot("1",UUID.randomUUID().toString(),"stream",post,directory.resolve("output"),files,recovery,request);
+        }
+        Task createChannel(){
+            var ref=new MessageRef("71","101","https://t.me/synthetic/101");var media=new Media("1:71:101:0",ref,"MAIN","DOCUMENT","stream.bin",SIZE,"");
+            var post=new Post("1:71:101","1","71","synthetic","101","stream","","0",List.of(ref),List.of(media),null,null,List.of(),false,"UNAVAILABLE",List.of());
+            return repository.create("1",UUID.randomUUID().toString(),"channel",post,directory.resolve("output"),reader.freeze(post,List.of(media),1));
         }
         void start(){engine=new DownloadEngine(repository,reader,new DownloadFileStore(new DownloadPaths(paths),repository),telegram,paths);}
         Task fresh(String id){return repository.task("1",id);}
@@ -210,27 +330,30 @@ class DownloadStreamingIntegrationTest {
         final byte[] bytes=new byte[SIZE];
         final List<TdApi.DownloadFile> requests=new CopyOnWriteArrayList<>();
         final List<Long> readOffsets=new CopyOnWriteArrayList<>();
-        volatile boolean failAfterFirstChunk,sourceMissingAfterFailure,restarted,tailReady,failed,holdFinal,failAtLastChunk;
+        volatile boolean failAfterFirstChunk,sourceMissingAfterFailure,restarted,tailReady,failed,holdFinal,failAtLastChunk,ordinaryChannel,recoveredMessage,newStartHandle,failStarts;
         volatile int sourceReads;volatile long cacheStart,cacheEnd;
         volatile int currentId=7;volatile CompletableFuture<TdApi.File> pending;
         Gateway(){for(int i=0;i<bytes.length;i++)bytes[i]=(byte)(i*31+7);}
         synchronized void completeTail(){tailReady=true;cacheEnd=SIZE;if(pending!=null)pending.complete(file(currentId));}
         @Override @SuppressWarnings("unchecked")public synchronized <R extends TdApi.Object>CompletableFuture<R>read(long generation,TdApi.Function<R> query){
             assertEquals(1,generation);TdApi.Object value;
-            if(query instanceof TdApi.GetChat){var chat=new TdApi.Chat();chat.id=71;chat.type=new TdApi.ChatTypePrivate(72);value=chat;}
+            if(query instanceof TdApi.GetChat){var chat=new TdApi.Chat();chat.id=71;chat.type=ordinaryChannel?new TdApi.ChatTypeSupergroup(73,true):new TdApi.ChatTypePrivate(72);chat.hasProtectedContent=ordinaryChannel;value=chat;}
+            else if(query instanceof TdApi.GetMessageProperties){value=new TdApi.MessageProperties();}
             else if(query instanceof TdApi.GetUser){var user=new TdApi.User();user.id=72;user.type=new TdApi.UserTypeBot();value=user;}
             else if(query instanceof TdApi.GetMessage){
                 sourceReads++;
                 if(failed&&sourceMissingAfterFailure)return CompletableFuture.failedFuture(new TelegramError(new TdApi.Error(404,"private-source-missing")));
-                var message=new TdApi.Message();message.id=101;message.chatId=71;message.senderId=new TdApi.MessageSenderUser(72);
-                message.content=new TdApi.MessageDocument(new TdApi.Document("stream.bin","application/octet-stream",null,null,file(failed||restarted?27:7)),new TdApi.FormattedText("",new TdApi.TextEntity[0]));value=message;
+                var message=new TdApi.Message();message.id=recoveredMessage?201:101;message.chatId=71;message.senderId=new TdApi.MessageSenderUser(72);message.isChannelPost=ordinaryChannel;
+                message.content=new TdApi.MessageDocument(new TdApi.Document("stream.bin","application/octet-stream",null,null,file(failed||restarted||newStartHandle?27:7)),new TdApi.FormattedText("",new TdApi.TextEntity[0]));value=message;
             }
             else if(query instanceof TdApi.GetFile get)value=file(get.fileId);
             else if(query instanceof TdApi.GetRemoteFile)value=file(currentId);
             else if(query instanceof TdApi.DownloadFile request){
                 requests.add(request);currentId=request.fileId;cacheStart=request.offset;
                 cacheEnd=tailReady?SIZE:request.offset==0?BLOCK:request.offset;
-                pending=new CompletableFuture<>();if(tailReady&&!holdFinal)pending.complete(file(currentId));
+                pending=new CompletableFuture<>();
+                if(failStarts)pending.completeExceptionally(new TelegramError(new TdApi.Error(400,"File download has failed or was canceled")));
+                else if(tailReady&&!holdFinal)pending.complete(file(currentId));
                 return request.synchronous?(CompletableFuture<R>)pending:CompletableFuture.completedFuture((R)file(currentId));
             }
             else if(query instanceof TdApi.GetFileDownloadedPrefixSize prefix){

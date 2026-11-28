@@ -207,6 +207,29 @@ public final class TransferCenterService {
     }
     public ScanTaskStore.View scanDetail(String id){if(scanHistory==null)throw new IllegalArgumentException("扫描历史未初始化");return scanHistory.detail(id);}
     /** Same operation is never replayed, including after a crash with an unfinished per-item receipt. */
+    private List<Ref> pausableTransfers(String account) {
+        return db.read(connection -> {
+            var targets = new ArrayList<Ref>();
+            addRefs(connection, targets, account, "download",
+                "SELECT task_id,state,created_at,updated_at FROM download_tasks WHERE account_id=? AND state IN ('QUEUED','RUNNING') AND pause_requested=0");
+            addRefs(connection, targets, account, "upload",
+                "SELECT id,state,created_at,updated_at FROM upload_tasks WHERE account_id=? AND state IN ('QUEUED','RUNNING') AND stop_requested=0");
+            return targets;
+        });
+    }
+
+    public PauseScope pauseScope() {
+        String account = telegram.accountId();
+        long generation = telegram.sessionGeneration();
+        var transfers = pausableTransfers(account);
+        int uploads = (int) transfers.stream().filter(target -> target.category().equals("upload")).count();
+        long enabledUploadRules = uploadRules.list().items().stream().filter(view -> view.rule().enabled()).count();
+        long enabledDownloadRules = downloadRules.list().items().stream().filter(view -> view.rule().enabled()).count();
+        long scans = scanHistory == null ? 0 : scanHistory.list().stream().filter(scan -> scan.actions().contains("pause")).count();
+        current(account, generation);
+        return new PauseScope(uploads, transfers.size() - uploads, enabledUploadRules, enabledDownloadRules, scans);
+    }
+
     public synchronized PauseReceipt pauseAll(PauseRequest request){
         if(request==null)throw new IllegalArgumentException("暂停操作号无效");uuid(request.operationId());String account=telegram.accountId();long generation=telegram.sessionGeneration();String key=receiptKey(account,request.operationId());
         var previous=readReceipt(key);if(previous!=null){current(account,generation);return visible(previous,key);}
@@ -223,7 +246,7 @@ public final class TransferCenterService {
             for(var view:downloadRules.list().items())if(view.rule().enabled()){
                 var rule=view.rule();attempt(account,generation,key,request.operationId(),created,accepted,failed,pending,"download-rule",rule.id(),"disable",()->downloadRules.toggle(rule.id(),new DownloadRuleService.Toggle(rule.revision(),false)));
             }
-            var targets=db.read(c->{var refs=new ArrayList<Ref>();addRefs(c,refs,account,"download","SELECT task_id,state,created_at,updated_at FROM download_tasks WHERE account_id=? AND state IN ('QUEUED','RUNNING') AND pause_requested=0");addRefs(c,refs,account,"upload","SELECT id,state,created_at,updated_at FROM upload_tasks WHERE account_id=? AND state IN ('QUEUED','RUNNING') AND stop_requested=0");return refs;});
+            var targets=pausableTransfers(account);
             for(var target:targets)attempt(account,generation,key,request.operationId(),created,accepted,failed,pending,target.category(),target.id(),"pause",()->target.category().equals("upload")?uploadTasks.action(target.id(),"pause"):downloadTasks.pause(target.id()));
             if(scanHistory!=null)for(var scan:scanHistory.list()){
                 if(scan.actions().contains("pause"))attempt(account,generation,key,request.operationId(),created,accepted,failed,pending,scan.category(),scan.id(),"pause",()->scanHistory.action(scan.id(),"pause"));

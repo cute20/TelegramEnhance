@@ -13,6 +13,7 @@ export interface DownloadTask {
   duplicatePolicy: 'HISTORY_SKIP_V1' | 'KEEP_DUPLICATES_V2'; duplicates:number; duplicateDirectory:string
   automation?: DownloadAutomation | null
   retry?: DownloadRetry | null
+  botSource?: boolean
 }
 export interface DownloadRetry { attempt: number; nextAttemptAt: number }
 export function validDownloadRetry(value: unknown, task: Pick<DownloadTask, 'state' | 'pauseRequested'>): value is DownloadRetry {
@@ -76,6 +77,7 @@ export function validTask(task: DownloadTask | null | undefined): task is Downlo
   return !!task && typeof task.id === 'string' && !!task.id && task.scope === 'OBSERVED_SELECTION'
     && ['QUEUED', 'RUNNING', 'PAUSED', 'FAILED', 'COMPLETED'].includes(task.state)
     && typeof task.pauseRequested === 'boolean' && (task.retry == null || validDownloadRetry(task.retry, task))
+    && (task.botSource === undefined || typeof task.botSource === 'boolean')
     && Number.isSafeInteger(task.total) && task.total > 0
     && Number.isSafeInteger(task.completed) && task.completed >= 0 && task.completed <= task.total
     && Number.isSafeInteger(task.skipped) && task.skipped >= 0 && task.completed + task.skipped <= task.total

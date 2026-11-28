@@ -16,7 +16,7 @@ const deferred=()=>{let resolve;const promise=new Promise(done=>{resolve=done});
 const media=()=>({key:'file-a',message:{chatId:CHAT,messageId:'1001',link:null},source:'BOT',type:'DOCUMENT',fileName:'sample.txt',size:16,caption:'sample'})
 const button=()=>({id:'button-next',text:'下一组 (2/6)',kind:'NEXT',messageId:'1002',row:0,column:0,supported:true})
 const wait=(overrides={})=>({waitSeconds:5,timeoutSeconds:120,elapsedMs:0,quietMs:0,remainingMs:120000,progressObserved:false,timedOut:false,...overrides})
-function preview(overrides={}){const m=media();return{id:ID,revision:1,bot:{chatId:CHAT,botUserId:'123456',title:'Synthetic bot'},messages:[{id:'1001',text:'',media:[copy(m)],buttons:[]},{id:'1002',text:'已获取第1组文件（共6组）',media:[],buttons:[button()]}],media:[m],controlMessageId:'1002',recommendedButtonId:'button-next',paginationStatus:'MORE',currentPage:1,totalPages:6,state:'READY',warning:null,nextHistoryCursor:null,historyEnd:true,...overrides}}
+function preview(overrides={}){const m=media();return{id:ID,revision:1,bot:{chatId:CHAT,botUserId:'123456',title:'Synthetic bot'},messages:[{id:'1001',text:'',media:[copy(m)],buttons:[]},{id:'1002',text:'已获取第1组文件（共6组）',media:[],buttons:[button()]}],media:[m],controlMessageId:'1002',recommendedButtonId:'button-next',paginationStatus:'MORE',currentPage:1,totalPages:6,state:'READY',warning:null,nextHistoryCursor:null,historyEnd:true,recoveryAvailable:true,...overrides}}
 function task(){return{id:'22222222-2222-4222-8222-222222222222',title:'Synthetic bot',channelTitle:'Synthetic bot',state:'QUEUED',pauseRequested:false,targetDirectory:'D:\\chosen',scope:'OBSERVED_SELECTION',total:1,completed:0,skipped:0,totalBytes:16,error:null,createdAt:1,updatedAt:1,duplicatePolicy:'KEEP_DUPLICATES_V2',duplicates:0,duplicateDirectory:'D:\\chosen\\重复媒体',items:[{id:'item',fileName:'sample.txt',type:'DOCUMENT',state:'QUEUED',size:16,downloadedBytes:0,writtenBytes:0,outputPath:'D:\\chosen\\sample.txt',error:null,history:null,sourceLink:null,duplicate:null,manifestPath:null}]}}
 const preparationReceipt=(operationId,state='PREPARING',task=null,error=null)=>({operationId,state,task,error})
 const readyPreparation=value=>options=>preparationReceipt(options.body.operationId,'READY',value)
@@ -145,14 +145,14 @@ test('brief local unavailability preserves source, media choice and unresolved t
 })
 test('the resource browser exposes no old-history or controller-switch route and refreshes only the current resource',async t=>{
   const f=await opened(t);const tree=f.render()
-  assert.match(text(tree),/读取当前页／组.*可从任意页开始.*只追加本次媒体/s);assert.match(text(tree),/本次资源消息/)
+  assert.match(text(tree),/读取当前页／组/);assert.match(text(tree),/机器人回复/)
   assert.doesNotMatch(text(tree),/第一页/)
   assert.doesNotMatch(text(tree),/读取更早消息|分页消息|可选择分页消息/)
   assert.equal(nodes(tree).filter(node=>node.type==='select').length,0)
   await f.state.read('older');await f.state.read('control','1002');assert.equal(f.calls.length,1,'removed routes are also rejected at runtime')
   f.expect(BASE+'/preview/'+ID,preview({revision:2,paginationStatus:'END',recommendedButtonId:null,currentPage:6}));await f.state.read('refresh')
   assert.equal(f.calls.length,2);assert.equal(f.calls[1].options.method,undefined);assert.equal(f.calls.some(call=>call.path.endsWith('/press')),false)
-  assert.match(text(f.render()),/机器人已显示最后一页／组/)
+  assert.match(text(f.render()),/已到末页/)
 })
 test('robot downloads use the existing composer and cannot silently become an automatic rule',async t=>{
   const f=mount(t,'TransferComposer',{initialMode:'RULE'});assert.ok(component(f.render(),'DownloadRules'))
@@ -533,7 +533,7 @@ test('the current-page reader accepts an initial middle or final page and downlo
     f.expect(BASE+'/preview',view,'POST');await open.props.onClick({type:'click'})
     assert.equal(f.state.preview.value.currentPage,currentPage);assert.match(text(f.render()),new RegExp(`第 ${currentPage} / 6 页／组`))
     assert.equal(f.calls.length,1);assert.deepEqual(f.state.selected.value,[]);assert.equal(f.state.observing.value,false)
-    if(last)assert.match(text(f.render()),/机器人已显示最后一页／组/)
+    if(last)assert.match(text(f.render()),/已到末页/)
     f.state.select('file-a');f.state.targetDirectory.value='D:\\chosen';assert.equal(f.state.canCreate.value,true)
     const download=nodes(downloadFooter(f)).find(node=>node.type==='button'&&text(node)==='下载选中媒体')
     f.expect(BASE+'/preparations',readyPreparation(task()),'POST');await download.props.onClick({type:'click'})
@@ -619,14 +619,15 @@ test('automatic collection crosses two hundred pages and twenty minutes when eac
   assert.ok(f.calls.every(call=>call.path.startsWith(BASE+'/preview')),'large collection never creates or polls downloads')
 })
 
-test('all 158 collected files remain visible and can be selected for one asynchronous background download',async t=>{
+test('all 158 collected files without a recovery entrance can create one asynchronous background download',async t=>{
   const all=Array.from({length:158},(_,index)=>({...media(),key:'collected-'+index,message:{chatId:CHAT,messageId:String(4000+index),link:null}}))
-  const initial=autoPage(1,1);initial.media=all.slice(0,78);initial.messages[0].media=[]
-  const final=autoPage(2,3,'READY',{paginationStatus:'END',recommendedButtonId:null});final.media=all;final.messages[0].media=[]
+  const initial=autoPage(1,1,'READY',{recoveryAvailable:false});initial.media=all.slice(0,78);initial.messages[0].media=[]
+  const final=autoPage(2,3,'READY',{paginationStatus:'END',recommendedButtonId:null,recoveryAvailable:false});final.media=all;final.messages[0].media=[]
   const f=await opened(t,initial,{autoPagination:true})
   f.expect(BASE+'/preview/'+ID+'/press',{...initial,revision:2,state:'WAITING',wait:wait()},'POST');await f.advance(0)
   f.expect(BASE+'/preview/'+ID,final);await f.advance(5000)
   assert.equal(f.state.visibleMedia.value.length,158);f.state.selectAll();assert.equal(f.state.selected.value.length,158);f.state.targetDirectory.value='D:\\chosen'
+  assert.equal(f.state.canCreate.value,true,'missing recovery metadata must not block the collected files')
   f.expect(BASE+'/preparations',pendingPreparation,'POST');await f.state.create();const request=copy(f.state.createRequest.value)
   assert.equal(request.mediaKeys.length,158);assert.equal(f.state.preparation.value.state,'PREPARING')
   f.expect(BASE+'/preparations/'+request.operationId,preparationReceipt(request.operationId,'READY',taskForMedia(all)));await f.advance(2000)
@@ -803,4 +804,27 @@ test('a late initial preparation receipt after offline or hidden recovery does n
     assert.equal(f.state.pollingCreation.value,false,change);assert.deepEqual(f.state.createRequest.value,request);await f.advance(300000);assert.equal(f.calls.length,2,change);assert.equal(f.timers.size,0,change)
     f.expect(BASE+'/preparations/'+request.operationId,preparationReceipt(request.operationId,'READY',task()));await f.state.lookup();assert.equal(f.state.createdTask.value.id,task().id)
   }
+})
+
+test('numbered groups wait before the first callback and honor an explicit retry delay on the same button', async t => {
+  const f = await opened(t, preview({ cooldownMs: 60000 }), { autoPagination: true })
+  await f.advance(59999)
+  assert.equal(f.calls.length, 1)
+  assert.equal(f.state.canPress.value, false)
+  f.expect(BASE+'/preview/'+ID+'/press', preview({ revision: 2, cooldownMs: 75000 }), 'POST')
+  await f.advance(1)
+  assert.equal(f.state.autoPaging.value, true)
+  await f.advance(74999)
+  assert.equal(f.calls.length, 2)
+  f.expect(BASE+'/preview/'+ID+'/press', preview({ revision: 3, state: 'WAITING', wait: wait() }), 'POST')
+  await f.advance(1)
+  assert.equal(f.calls.length, 3)
+  assert.equal(f.state.observing.value, true)
+})
+test('stopping automatic collection cancels a pending group click', async t => {
+  const f = await opened(t, preview({ cooldownMs: 60000 }), { autoPagination: true })
+  f.state.stopAutoPagination()
+  await f.advance(60000)
+  assert.equal(f.calls.length, 1)
+  assert.equal(f.state.canPress.value, true)
 })

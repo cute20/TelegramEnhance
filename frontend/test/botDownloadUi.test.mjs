@@ -51,7 +51,7 @@ function preview(state = 'READY') {
   const button = { id: 'next', text: '下一组', kind: 'NEXT', messageId: '1002', row: 0, column: 0, supported: true }
   return { id: '11111111-1111-4111-8111-111111111111', revision: 1, bot: { title: '合成机器人', chatId: '123', botUserId: '456' },
     messages: [{ id: '1001', text: '', media: [media], buttons: [] }, { id: '1002', text: '第1组', media: [], buttons: [button] }], media: [media], controlMessageId: '1002', recommendedButtonId: 'next',
-    paginationStatus: 'MORE', currentPage: 1, totalPages: 6, state, warning: null, nextHistoryCursor: null, historyEnd: true }
+    paginationStatus: 'MORE', currentPage: 1, totalPages: 6, state, warning: null, nextHistoryCursor: null, historyEnd: true, recoveryAvailable: true }
 }
 
 test('default directory fills only an empty editable field at initialization or a changed preference', async t => {
@@ -64,6 +64,39 @@ test('default directory fills only an empty editable field at initialization or 
   f.state.targetDirectory.value = ''; f.state.busy.value = 'create'; f.props.defaultDownloadDirectory = 'D:\\locked'; await flush()
   assert.equal(f.state.targetDirectory.value, '')
   f.state.busy.value = ''; await flush(); assert.equal(f.state.targetDirectory.value, '', 'Unlocking must not rewrite the field')
+})
+
+test('an explicit resource request is bound to the preview request without creating or starting a download', async t => {
+  const f=mount(t); f.state.autoPagination.value=false; f.state.source.value='@sample_bot'; f.state.recoveryRequest.value='/start private-resource'; await flush()
+  const value=preview();const button='22222222-2222-4222-8222-222222222222'; value.messages[1].buttons[0].id=button;value.recommendedButtonId=button;value.recoveryAvailable=true
+  f.expect('/transfers/download/bots/preview',value);await f.state.open();await flush()
+  assert.equal(f.calls.length,1);assert.deepEqual(f.calls[0].options.body,{source:'@sample_bot',recoveryRequest:'/start private-resource'})
+  assert.equal(f.state.preview.value?.id,value.id);assert.equal(f.state.createdTask.value,null)
+})
+
+test('editing the recovery request invalidates the old source selection instead of attaching it to another resource', async t => {
+  const f=mount(t);f.state.preview.value=preview();f.state.selected.value=['file-a'];f.state.recoveryRequest.value='/start another-resource';await flush()
+  assert.equal(f.state.preview.value,null);assert.deepEqual(f.state.selected.value,[]);assert.equal(f.calls.length,0)
+})
+
+test('switching accounts clears the private resource request instead of carrying it into another account',async t=>{
+  const f=mount(t);f.state.recoveryRequest.value='/start private-resource';await flush();f.state.preview.value=preview();f.props.accountId='2';await flush()
+  assert.equal(f.state.recoveryRequest.value,'');assert.equal(f.state.preview.value,null);assert.equal(f.calls.length,0)
+})
+
+test('a missing inferred resource request shows the recovery hint without hiding normal browsing',t=>{
+  const f=mount(t);f.state.preview.value={...preview(),recoveryAvailable:false};const tree=f.render()
+  assert.match(text(tree),/尚未识别资源口令/);assert.match(text(tree),/可在任务详情补填/)
+  assert.ok(nodes(tree).some(node=>node.type==='input'&&node.props?.placeholder?.includes('/start')))
+})
+
+test('missing recovery information does not disable downloading already selected media',async t=>{
+  const f=mount(t,{defaultDownloadDirectory:'D:\\chosen'});f.state.autoPagination.value=false
+  f.state.preview.value={...preview(),recoveryAvailable:false};f.state.selected.value=['file-a'];await flush()
+  assert.equal(f.state.canCreate.value,true);assert.equal(f.state.creationHint.value,'')
+  const tree=f.render();assert.equal(nodes(tree).find(node=>node.type==='button'&&text(node)==='下载选中媒体').props.disabled,false)
+  assert.match(text(tree),/可在任务详情补填/);assert.doesNotMatch(text(tree),/暂不能创建|填写.*后重新读取/)
+  assert.equal(f.calls.length,0)
 })
 
 test('the original action footer teleports once and keeps lookup-only behavior for a frozen creation', t => {
@@ -87,7 +120,7 @@ test('advanced waits stay collapsed while waiting, next-page, selection and stag
   f.state.preview.value = preview('WAITING'); f.state.observing.value = true
   let tree = f.render(); const advanced = nodes(tree).find(node => hasClass(node, 'bot-advanced'))
   assert.equal(advanced.type, 'details'); assert.equal(advanced.props.open, undefined); assert.match(text(advanced), /高级等待设置/)
-  assert.equal(nodes(advanced).filter(node => node.type === 'input' && node.props.type === 'number').length, 2)
+  assert.equal(nodes(advanced).filter(node => node.type === 'input' && node.props.type === 'number').length, 3)
   assert.match(text(nodes(tree).find(node => hasClass(node, 'bot-wait-status'))), /等待回复稳定/)
   assert.equal(nodes(tree).find(node => hasClass(node, 'bot-next')).props.disabled, true)
   assert.match(text(nodes(tree).find(node => hasClass(node, 'bot-selection-count'))), /已选 0 个/)
@@ -114,7 +147,7 @@ test('an acknowledged pagination review shows active automatic verification rath
   f.state.autoPaging.value = true; f.state.observing.value = true; f.state.pressUnknown.value = true
   const tree = f.render(), pending = nodes(tree).find(node => node.type === 'p' && text(node).includes('正在自动核对回复'))
   assert.ok(pending); assert.equal(hasClass(pending, 'notice'), true); assert.equal(hasClass(pending, 'warning'), false)
-  assert.match(text(pending), /确认翻页成功并稳定后会继续.*不会重复点击当前按钮/)
+  assert.match(text(pending), /翻页回执待确认/)
   assert.match(text(nodes(tree).find(node => hasClass(node, 'bot-auto-status'))), /正在自动采集.*停止自动采集/)
   assert.doesNotMatch(text(tree), /已停止自动翻页|自动观察已停止/)
   assert.equal(text(tree).includes(originalWarning), false)

@@ -25,6 +25,7 @@ public final class TransferCenterModels {
     public record Action(String category,String id,String action) { }
     public record ActionResult(Object item,Object check,String warning) { }
     public record DeletionReceipt(String category,String id,boolean deleted) { }
+    public record PauseScope(int uploads, int downloads, long uploadRules, long downloadRules, long scans) { }
     public record PauseRequest(String operationId) { }
     public record Outcome(String category,String id,String action,String message) { }
     public record PauseReceipt(String operationId,String state,List<Outcome> accepted,List<Outcome> failed,

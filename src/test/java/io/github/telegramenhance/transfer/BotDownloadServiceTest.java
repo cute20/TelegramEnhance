@@ -19,6 +19,82 @@ import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.json.JsonMapper;
 
 class BotDownloadServiceTest {
+    @Test void aBotPreviewWithoutARecoveryEntranceCanDownloadItsVerifiedCurrentFiles()throws Exception{
+        try(var f=new Fixture()){
+            var store=new BotRecoveryStore(f.database,new io.github.telegramenhance.security.SecretProtector(){public String protect(String s){return "sealed:"+s;}public String unprotect(String s){return s.substring(7);}});f.service.enableRecovery(store);
+            when(f.reader.captureRequest(TARGET,"50",1)).thenReturn(null);
+            var original=captured(message("100","页码:16/16",null),7,"private-remote","private-unique");
+            when(f.reader.history(TARGET,null,1)).thenReturn(new BotReader.Snapshot(TARGET,List.of(original),false,"100","50"));
+            when(f.files.freezeObservedBot(any(),anyList(),anyMap(),eq(1L))).thenReturn(List.copyOf(original.observedFiles().values()));
+            var view=f.open();assertFalse(view.recoveryAvailable());
+            var input=f.input(view);var saved=f.service.create(input).get();var task=f.repository.task("1",saved.id());
+            assertEquals("QUEUED",saved.state());assertEquals(1,saved.total());assertFalse(store.configured(task));
+            assertEquals("private-unique",task.items().getFirst().file().uniqueId());assertEquals(7,task.items().getFirst().file().botReference().fileId());
+            assertEquals(saved,f.service.create(input).get());assertEquals(1,f.repository.list("1",20,0).size());
+            verify(f.files,times(1)).freezeObservedBot(any(),anyList(),anyMap(),eq(1L));verify(f.reader,never()).sendResourceRequest(any(),anyString(),anyLong(),any());
+        }
+    }
+    @Test void thePrimarySourceFieldPersistsTheFullResourceLinkInsteadOfInferringABareStart()throws Exception{
+        try(var f=new Fixture()){
+            var store=new BotRecoveryStore(f.database,new io.github.telegramenhance.security.SecretProtector(){public String protect(String s){return "sealed:"+s;}public String unprotect(String s){return s.substring(7);}});f.service.enableRecovery(store);
+            String link="https://t.me/synthetic_bot?start=private-resource";
+            when(f.reader.open(link,1)).thenReturn(TARGET);
+            when(f.reader.normalizeRecoveryRequest(TARGET,link,1)).thenReturn("/start private-resource");
+            var view=f.service.open(new BotDownloadService.Open(link)).get();assertTrue(view.recoveryAvailable());
+            var saved=f.service.create(f.input(view)).get();var task=f.repository.task("1",saved.id());
+            assertTrue(store.configured(task));assertEquals("/start private-resource",store.request(task));
+            verify(f.reader,never()).sendResourceRequest(any(),anyString(),anyLong(),any());
+        }
+    }
+    @Test void aConflictingSecondaryCommandCannotReplaceTheResourceInThePrimarySourceLink()throws Exception{
+        try(var f=new Fixture()){
+            var store=new BotRecoveryStore(f.database,new io.github.telegramenhance.security.SecretProtector(){public String protect(String s){return "sealed:"+s;}public String unprotect(String s){return s.substring(7);}});f.service.enableRecovery(store);
+            String link="https://t.me/synthetic_bot?start=resource-one";
+            when(f.reader.open(link,1)).thenReturn(TARGET);
+            when(f.reader.normalizeRecoveryRequest(TARGET,link,1)).thenReturn("/start resource-one");
+            when(f.reader.normalizeRecoveryRequest(TARGET,"/start resource-two",1)).thenReturn("/start resource-two");
+            var failure=assertThrows(ExecutionException.class,()->f.service.open(new BotDownloadService.Open(link,"/start resource-two")).get());
+            assertInstanceOf(IllegalArgumentException.class,failure.getCause());assertTrue(f.repository.list("1",20,0).isEmpty());
+            verifyNoInteractions(f.files);verify(f.reader,never()).sendResourceRequest(any(),anyString(),anyLong(),any());
+        }
+    }
+    @Test void resumingWhileAnEntranceIsBeingNormalizedCannotResetTheActiveRecoveryJournal()throws Exception{
+        try(var f=new Fixture()){
+            var store=new BotRecoveryStore(f.database,new io.github.telegramenhance.security.SecretProtector(){public String protect(String s){return "sealed:"+s;}public String unprotect(String s){return s.substring(7);}});f.service.enableRecovery(store);
+            var view=f.open();var saved=f.service.create(f.input(view)).get();var task=f.repository.task("1",saved.id());
+            f.repository.pause("1",task.id());store.replaceRequest(task,"/start original");f.repository.resume("1",task.id());
+            store.claim(task,"150");store.confirm(task,"151");store.pending(task,"old-pending");f.repository.pause("1",task.id());
+            when(f.reader.normalizeRecoveryRequest(TARGET,"/start replacement",1)).thenAnswer(call->{f.repository.resume("1",task.id());return "/start replacement";});
+            assertThrows(ExecutionException.class,()->f.service.updateRecovery(task.id(),new BotDownloadService.RecoveryRequest("/start replacement")).get());
+            assertEquals("/start original",store.request(task));assertEquals("COLLECTING",store.state(task).phase());assertEquals("old-pending",store.state(task).pendingSignature());
+        }
+    }
+    @Test void aStoppedBotTaskCanSaveACorrectedEntranceWithoutCreatingOrResumingATask()throws Exception{
+        try(var f=new Fixture()){
+            var store=new BotRecoveryStore(f.database,new io.github.telegramenhance.security.SecretProtector(){public String protect(String s){return "sealed:"+s;}public String unprotect(String s){return s.substring(7);}});f.service.enableRecovery(store);
+            var view=f.open();var task=f.service.create(f.input(view)).get();f.repository.pause("1",task.id());
+            when(f.reader.normalizeRecoveryRequest(TARGET,"https://t.me/synthetic_bot?start=resource",1)).thenReturn("/start resource");
+            var saved=f.service.updateRecovery(task.id(),new BotDownloadService.RecoveryRequest("https://t.me/synthetic_bot?start=resource")).get();
+            assertEquals(task.id(),saved.id());assertEquals("PAUSED",saved.state());assertTrue(saved.pauseRequested());
+            assertEquals("/start resource",store.request(f.repository.task("1",task.id())));assertEquals(1,f.repository.list("1",20,0).size());
+            verify(f.reader,never()).sendResourceRequest(any(),anyString(),anyLong(),any());
+        }
+    }
+    @Test void recoveryBarrierReadFailureIsTaggedBeforeAnyCallbackCanBeInvoked()throws Exception{
+        try(var f=new Fixture()){
+            var view=f.open();when(f.reader.history(TARGET,null,1)).thenThrow(new IllegalArgumentException("timeout"));
+            var failure=assertThrows(java.util.concurrent.ExecutionException.class,()->f.service.press(view.id(),f.press(view),()->{}).get());
+            assertInstanceOf(BotReader.OperationNotInvoked.class,failure.getCause());
+            verify(f.reader,never()).press(any(),anyString(),any(),anyLong(),any(),anyString());
+        }
+    }
+    @Test void aSynchronousRecoveryQueueRejectionIsTaggedBeforeAnyCallbackCanBeInvoked()throws Exception{
+        try(var f=new Fixture()){
+            var view=f.open();when(f.work.readWork(any())).thenThrow(new IllegalArgumentException("queue full"));
+            assertThrows(BotReader.OperationNotInvoked.class,()->f.service.press(view.id(),f.press(view),()->{}));
+            verify(f.reader,never()).press(any(),anyString(),any(),anyLong(),any(),anyString());
+        }
+    }
     @Test void countersBeyondIntegerConfirmSameMessageEditsAndAllowTheFollowingCallbackWithoutMediaChanges()throws Exception{
         try(var f=new Fixture()){
             var total=new java.math.BigInteger("999999999999999999999999999999");var ref=new MessageRef("9","100",null);
@@ -86,6 +162,61 @@ class BotDownloadServiceTest {
             verify(f.reader,times(3)).history(TARGET,null,1);
             assertThrows(ExecutionException.class,()->f.service.press(view.id(),new BotDownloadService.Press(input.operationId(),input.revision(),UUID.randomUUID().toString())).get());
             verify(f.reader,times(1)).press(any(),anyString(),any(),anyLong());
+        }
+    }
+    private static BotReader.Message groupFooter(int group) {
+        String id=Integer.toString(group*10+100);
+        var buttons=new ArrayList<BotReader.Button>();
+        if(group<14)buttons.add(new BotReader.Button(0,0,"➡️查看下一组 ("+(group+1)+"/14)","CALLBACK",new byte[]{(byte)group}));
+        buttons.add(new BotReader.Button(1,0,"AD: 查看视频","UNSUPPORTED",null));
+        String body=group==14?"✅ 文件全部获取成功！\n📁 共收到 14 组文件"
+                :"✅ 已获取第"+group+"组文件（共14组）\n👇点击下方按钮获取下一组";
+        return new BotReader.Message(new MessageRef("9",id,null),body,List.of(),buttons);
+    }
+    @Test void standaloneGroupReceiptsPaceThirteenCallbacksAndCollectFourteenGroups()throws Exception{
+        try(var f=new Fixture()){
+            var footer=groupFooter(1);
+            var media=message("109","第一组",null);
+            when(f.reader.history(TARGET,null,1)).thenReturn(new BotReader.Snapshot(TARGET,List.of(footer,media),true,null,"50"));
+            var view=f.open();
+            assertEquals(60000,view.cooldownMs());
+            for(int group=2;group<=14;group++){
+                f.advance(view.cooldownMs()/1000-1);
+                var early=f.service.press(view.id(),f.press(view)).get();
+                assertEquals(1000,early.cooldownMs());
+                verify(f.reader,times(group-2)).press(any(),anyString(),any(),anyLong());
+                f.advance(1);
+                f.service.press(view.id(),f.press(view)).get();
+                media=message(Integer.toString(group*10+99),"本组文件",null);
+                when(f.reader.history(TARGET,null,1)).thenReturn(new BotReader.Snapshot(TARGET,List.of(media,footer),true,null,"50"));
+                f.advance(5);f.service.refresh(view.id()).get();
+                f.advance(5);assertEquals("WAITING",f.service.refresh(view.id()).get().state(),"media alone cannot authorize the previous group's button");
+                footer=groupFooter(group);
+                when(f.reader.history(TARGET,null,1)).thenReturn(new BotReader.Snapshot(TARGET,List.of(footer,media),true,null,"50"));
+                assertEquals("WAITING",f.service.refresh(view.id()).get().state());
+                f.advance(5);view=f.service.refresh(view.id()).get();
+                assertEquals("READY",view.state());assertEquals(14,view.totalPages());assertEquals(group,view.media().size());
+                if(group<14)assertEquals(group,view.currentPage());
+            }
+            assertEquals("END",view.paginationStatus());assertNull(view.recommendedButtonId());
+            assertEquals(14,f.service.create(f.input(view)).get().total());
+            verify(f.reader,times(13)).press(eq(TARGET),anyString(),argThat(b->b.text().contains("查看下一组")),eq(1L));
+        }
+    }
+    @Test void refusedGroupCallbackCanRetryOnlyAfterTheLongerBotDelay()throws Exception{
+        try(var f=new Fixture()){
+            when(f.reader.history(TARGET,null,1)).thenReturn(new BotReader.Snapshot(TARGET,List.of(groupFooter(1)),true,null,"50"));
+            var first=f.service.open(new BotDownloadService.Open("@synthetic_bot",null,5)).get();
+            assertEquals(5000,first.cooldownMs());
+            f.advance(5);
+            doThrow(new BotReader.RetryableRefusal("翻页太快",90000)).doNothing().when(f.reader).press(any(),anyString(),any(),anyLong());
+            var request=f.press(first);
+            var refused=f.service.press(first.id(),request).get();
+            assertEquals("READY",refused.state());assertEquals(90000,refused.cooldownMs());
+            f.advance(89);assertEquals(1000,f.service.press(first.id(),f.press(refused)).get().cooldownMs());
+            f.advance(1);assertEquals("READY",f.service.press(first.id(),request).get().state());
+            assertEquals("WAITING",f.service.press(first.id(),f.press(refused)).get().state());
+            verify(f.reader,times(2)).press(any(),anyString(),any(),anyLong());
         }
     }
     @Test void unrelatedAdvertisementsDoNotUnlockAnUncertainPaginationIntent()throws Exception{
@@ -728,6 +859,7 @@ class BotDownloadServiceTest {
             when(telegram.accountId()).thenReturn("1");when(telegram.sessionGeneration()).thenAnswer(call->generation.get());
             when(work.readWork(any())).thenAnswer(call->{try{return CompletableFuture.completedFuture(((Supplier<?>)call.getArgument(0)).get());}catch(RuntimeException failure){return CompletableFuture.failedFuture(failure);}});
             when(reader.open("@synthetic_bot",1)).thenReturn(TARGET);when(reader.history(TARGET,null,1)).thenReturn(page("100","已获取第1组文件（共3组）","下一组 (2/3)"));
+            when(reader.captureRequest(TARGET,"50",1)).thenReturn("/start synthetic-resource");
             when(files.freeze(any(),anyList(),anyLong())).thenAnswer(call->{List<Media> media=call.getArgument(1);return media.stream().map(m->new FrozenFile(m,"uid:"+m.key(),m.size(),m.fileName())).toList();});
             service=new BotDownloadService(work,reader,telegram,files,repository,new DownloadPaths(paths),clock::get);
         }

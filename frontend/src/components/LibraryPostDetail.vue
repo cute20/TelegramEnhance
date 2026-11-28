@@ -10,7 +10,7 @@ import InfiniteLoad from './InfiniteLoad.vue'
 
 const props = defineProps<{ postKey: string; authorized: boolean; available: boolean; accountId: string | null; active?: boolean }>()
 // Notify the catalog after a saved change; the reader stays on this page.
-const emit = defineEmits<{ close: []; update: []; accessError: [cause: ApiError] }>()
+const emit = defineEmits<{ close: []; update: []; removed: [key: string]; accessError: [cause: ApiError] }>()
 type MediaType = Media['type']
 const typeOptions: { value: MediaType; label: string }[] = [
   { value: 'VIDEO', label: '视频' }, { value: 'PHOTO', label: '图片' }, { value: 'AUDIO', label: '音频' },
@@ -25,6 +25,8 @@ const detailBusy = ref(false), mediaBusy = ref(false)
 const detailError = ref(''), mediaError = ref('')
 const mediaOffset = ref(0), mediaPageVersion = ref(0)
 const remoteBusy = ref(''), readError = ref(''), notice = ref('')
+const removeDialog = ref<HTMLDialogElement | null>(null)
+const removeError = ref('')
 const needsCheck = ref(false), stopRequested = ref(false)
 const readProgress = ref<CommentReadProgress | null>(null)
 const lastReadPage = ref<CommentPage | null>(null)
@@ -55,6 +57,33 @@ function errorMessage(cause: unknown) {
 }
 function reportAccessError(cause: unknown) {
   if (cause instanceof ApiError && [401, 403].includes(cause.status)) emit('accessError', cause)
+}
+function askToRemove() {
+  if (!controlsEnabled.value || !canDisplay.value) return
+  removeError.value = ''
+  removeDialog.value?.showModal()
+}
+function cancelRemove() {
+  if (remoteBusy.value !== 'remove') removeDialog.value?.close()
+}
+async function removePost() {
+  if (!controlsEnabled.value || !canDisplay.value) return
+  const context = contextGeneration, key = props.postKey
+  removeError.value = ''
+  remoteBusy.value = 'remove'
+  try {
+    await api<void>('/library/posts/' + encodeURIComponent(key), { method: 'DELETE' })
+    if (!current(context)) return
+    removeDialog.value?.close()
+    emit('removed', key)
+  } catch (cause) {
+    if (current(context)) {
+      removeError.value = errorMessage(cause)
+      reportAccessError(cause)
+    }
+  } finally {
+    if (current(context)) remoteBusy.value = ''
+  }
 }
 function validateDetail(result: PostDetail) {
   if (!result?.post || result.post.key !== props.postKey || result.post.accountId !== props.accountId
@@ -207,6 +236,8 @@ watch([() => props.postKey, () => props.accountId, () => props.authorized, () =>
   const identityChanged = !previous || values[0] !== previous[0] || values[1] !== previous[1]
   const interrupted = !!remoteBusy.value
   contextGeneration++; detailGeneration++; mediaGeneration++; stopRequested.value = true
+  removeDialog.value?.close()
+  removeError.value = ''
   if (pendingMutation.value && !identityChanged) {
     needsCheck.value = true; notice.value = '读取已暂停，当前请求可能仍在保存。恢复后请先核对已保存内容。'
   } else if (interrupted && !identityChanged) notice.value = '已停止后续读取，已收录内容仍保留。需要时可继续读取。'
@@ -227,8 +258,20 @@ onBeforeUnmount(() => { disposed = true; stopRequested.value = true; contextGene
     <header class="detail-toolbar">
       <button class="btn detail-back" type="button" aria-label="关闭主帖详情，返回资源目录" @click="emit('close')">← 返回资源库</button>
       <div v-if="canDisplay" class="detail-heading"><h1 :title="detail?.post.title">{{ detail?.post.title || '未命名主帖' }}</h1><span class="detail-channel">{{ detail?.post.channelTitle || '未命名频道' }}</span></div>
-      <a v-if="sourceLink && canDisplay" :href="sourceLink" target="_blank" rel="noopener noreferrer" class="detail-source"><AppIcon name="telegram" />在 Telegram 查看原帖 ↗</a>
+      <div v-if="canDisplay" class="detail-header-actions">
+        <a v-if="sourceLink" :href="sourceLink" target="_blank" rel="noopener noreferrer" class="detail-source"><AppIcon name="telegram" />在 Telegram 查看原帖 ↗</a>
+        <button class="btn" type="button" :disabled="!controlsEnabled" @click="askToRemove">移出资源库</button>
+      </div>
     </header>
+    <dialog ref="removeDialog" class="app-dialog remove-post-dialog" aria-labelledby="remove-post-title" aria-describedby="remove-post-description" @cancel.prevent="cancelRemove">
+      <h2 id="remove-post-title">移出资源库</h2>
+      <p id="remove-post-description">该操作只影响本机资源库。可从频道重新导入，或通过原帖链接恢复。</p>
+      <p v-if="removeError" class="notice danger" role="alert">{{ removeError }}</p>
+      <div class="remove-post-actions">
+        <button class="btn" type="button" autofocus :disabled="remoteBusy === 'remove'" @click="cancelRemove">取消</button>
+        <button class="btn danger" type="button" :disabled="!controlsEnabled" @click="removePost">{{ remoteBusy === 'remove' ? '正在移出…' : '确认移出' }}</button>
+      </div>
+    </dialog>
     <div v-if="!authorized" class="notice warning" role="status">请先完成 Telegram 授权，再查看当前账号的资源。</div>
     <div v-else-if="!available" class="notice warning" role="status">连接暂不可用，后续读取已停止。已收录的内容仍保留。</div>
     <div v-if="detailError" class="notice danger" role="alert"><span>{{ detailError }}</span><button class="btn" :disabled="!controlsEnabled" @click="loadDetail">重试详情</button></div>
@@ -237,7 +280,7 @@ onBeforeUnmount(() => { disposed = true; stopRequested.value = true; contextGene
       <details class="detail-overview"><summary>主帖信息<span v-if="remoteBusy === 'main'" role="status">正在更新主帖…</span></summary><div class="detail-overview-body"><p class="detail-overview-text">{{ detail.post.text || '此主帖没有文字说明。' }}</p><button class="btn" :disabled="!controlsEnabled || needsCheck" @click="refreshPost"><AppIcon :name="remoteBusy === 'main' ? 'clock' : 'refresh'" />{{ remoteBusy === 'main' ? '正在更新主帖…' : '更新主帖' }}</button></div></details>
       <section class="detail-comments" aria-labelledby="catalog-media-title">
         <div class="comments-heading">
-          <h2 id="catalog-media-title">评论媒体 <span v-if="detail.indexedCommentMedia !== undefined">{{ detail.indexedCommentMedia }}</span></h2>
+          <h2 id="catalog-media-title">评论媒体 <span v-if="mediaPage || detail.indexedCommentMedia !== undefined">{{ mediaPage?.commentMediaCount ?? detail.indexedCommentMedia }}</span></h2>
           <div class="comment-reading-actions">
             <template v-if="readingComments"><span class="reading-indicator" role="status">{{ stopRequested ? '正在保存当前页…' : '正在读取评论…' }}</span><button class="btn" :disabled="stopRequested" @click="stopReading">{{ stopRequested ? '正在停止…' : '停止读取' }}</button></template>
             <template v-else><button v-if="needsCheck" class="btn primary" :disabled="!controlsEnabled" @click="refreshLocal"><AppIcon name="refresh" />核对已保存内容</button><template v-else><button class="btn primary" :disabled="!controlsEnabled || !detail.post.canReadComments" @click="readComments(true)"><AppIcon name="refresh" />从头更新评论</button><button v-if="!detail.exhausted" class="btn" :disabled="!controlsEnabled || !detail.post.canReadComments" @click="readComments(false)">继续读取评论</button></template></template>
@@ -246,15 +289,14 @@ onBeforeUnmount(() => { disposed = true; stopRequested.value = true; contextGene
         </div>
         <div class="comments-filters"><fieldset aria-label="评论媒体类型"><button :class="['filter-chip', { selected: !types.length }]" :disabled="!controlsEnabled" :aria-pressed="!types.length" @click="types = []">全部</button><button v-for="option in typeOptions" :key="option.value" :class="['filter-chip', { selected: types.includes(option.value) }]" :disabled="!controlsEnabled" :aria-pressed="types.includes(option.value)" @click="toggleType(option.value)">{{ option.label }}</button></fieldset><button class="local-refresh" :disabled="!controlsEnabled" title="仅刷新已收录的评论列表" @click="refreshLocal"><AppIcon name="refresh" />刷新列表</button></div>
         <p v-if="readingComments && readProgress" class="reading-progress" role="status" aria-live="polite">本次读取 {{ readProgress.pages }} 页 · {{ readProgress.messages }} 条消息 · {{ readProgress.media }} 个媒体</p>
-        <p v-if="!detail.post.canReadComments || commentCoverage === 'UNAVAILABLE'" class="detail-note" role="status">暂时无法读取这条主帖的评论，已收录内容仍可浏览。可展开“主帖信息”更新主帖，或在 Telegram 查看原消息。</p>
+        <p v-if="!detail.post.canReadComments || commentCoverage === 'UNAVAILABLE'" class="detail-note" role="status">暂时无法读取新评论。可在“主帖信息”更新或查看原消息。</p>
         <p v-if="needsCheck && !notice && !readError" class="detail-note" role="status">读取位置需要核对，请先核对已保存内容后继续。</p>
         <p v-if="notice && (!detail.exhausted || needsCheck)" class="reading-notice" role="status">{{ notice }}</p>
         <p v-if="readError" class="notice danger" role="alert">{{ readError }}</p>
-        <div class="media-page-heading"><span>{{ selectedTypeLabel }}<template v-if="mediaPage"> · 已加载 {{ commentPageItems.length }} / {{ mediaPage.commentMediaCount }} 个媒体</template></span><span v-if="mediaBusy" role="status">正在刷新列表…</span></div>
+        <p v-if="mediaBusy" class="media-page-heading" role="status">正在读取媒体…</p>
         <div v-if="mediaError" class="notice danger" role="alert"><span>{{ mediaError }}</span><button class="btn" :disabled="!controlsEnabled" @click="loadMedia(0)">重新加载媒体</button></div>
         <MediaCollection class="reading-media" :items="commentPageItems" :layout="mediaView" :post-key="postKey" :account-id="accountId" :authorized="authorized" :available="available && active !== false" :version="mediaPageVersion" :empty-text="mediaBusy ? '正在读取已收录的评论媒体…' : types.length ? `暂无匹配「${selectedTypeLabel}」的评论媒体。` : '还没有收录评论媒体，可从头更新评论。'" />
         <InfiniteLoad v-if="mediaPage" :has-more="mediaPage.hasMore" :busy="mediaBusy" :blocked="!!mediaError || !canAccess || !!remoteBusy" :version="mediaOffset + ':' + loadedMedia.length" :context="postKey + ':' + mediaPageVersion + ':' + mediaView" @load="loadMore" />
-        <p v-if="mediaPage && !mediaPage.hasMore && loadedMedia.length" class="media-end">已展示全部已收录的匹配评论媒体</p>
       </section>
       <details v-if="mainPageItems.length" class="main-source-group"><summary>主帖附件 <span>{{ mainPageItems.length }} 个</span></summary><MediaCollection :items="mainPageItems" layout="list" :post-key="postKey" :account-id="accountId" :authorized="authorized" :available="available && active !== false" :version="mediaPageVersion" empty-text="此主帖没有附件。" /></details>
       <details class="reading-details"><summary>读取说明与原消息</summary><div class="reading-details-body"><p>{{ readingSummary }}<span v-if="detail.indexedCommentMessages !== undefined"> · {{ detail.indexedCommentMessages }} 条评论消息</span></p><p v-if="readProgress && !readingComments">本次读取 {{ readProgress.pages }} 页 · {{ readProgress.messages }} 条消息 · {{ readProgress.media }} 个媒体</p><p v-if="notice && detail.exhausted && !needsCheck">{{ notice }}</p><p>这里展示已收录内容。更新评论会逐页保存，新内容及修改可通过“从头更新评论”核对；中途停止后可继续读取。</p><p>主帖：{{ coverageLabel(detail.mainCoverage ?? detail.post.mainCoverage ?? 'PARTIAL') }} · 评论：{{ coverageLabel(commentCoverage ?? 'PARTIAL') }}。{{ detail.exhausted ? '本轮已到评论读取边界。' : '评论历史尚未读到边界。' }}</p><ul v-if="warnings.length" class="reading-warnings"><li v-for="warning in warnings" :key="warning">{{ warning }}</li></ul><div class="message-links"><a v-for="message in [...detail.post.mainMessages, ...(detail.post.discussionRoots ?? [])].filter(message => originalMessageLink(message.link))" :key="`${message.chatId}:${message.messageId}`" :href="originalMessageLink(message.link)" target="_blank" rel="noopener noreferrer">{{ message.chatId === detail.post.channelId ? '主帖原消息' : '讨论原消息' }} ↗</a></div><details class="identity-details"><summary>消息标识</summary><dl><dt>频道</dt><dd>{{ detail.post.channelId }}</dd><dt>主帖</dt><dd>{{ detail.post.mainMessageId }}</dd><dt>相册</dt><dd>{{ detail.post.albumId === '0' ? '单条消息' : detail.post.albumId ?? '未提供' }}</dd></dl></details></div></details>
@@ -263,61 +305,75 @@ onBeforeUnmount(() => { disposed = true; stopRequested.value = true; contextGene
 </template>
 
 <style scoped>
-.library-post-detail{width:100%;min-width:0;color:#38556c}
-.detail-toolbar{display:flex;align-items:center;gap:16px;margin-bottom:8px;padding-bottom:12px;border-bottom:1px solid #e2eaf1;min-width:0}
-.detail-back{flex-shrink:0;background:#fff;font-size:12px}
+.library-post-detail{width:100%;min-width:0;color:var(--ink)}
+.detail-toolbar{display:flex;align-items:center;gap:16px;margin-bottom:8px;padding-bottom:12px;border-bottom:1px solid var(--line);min-width:0}
+.detail-back{flex-shrink:0;background:var(--surface);font-size: var(--text-xs)}
 .detail-heading{display:flex;align-items:baseline;gap:12px;min-width:0;flex:1}
-.detail-heading h1{min-width:0;margin:0;font-size:20px;font-weight:650;line-height:1.5;color:#24455f;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.detail-channel{flex-shrink:0;max-width:30%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:#7890a3}
-.detail-source{display:inline-flex;align-items:center;gap:7px;margin-left:auto;flex-shrink:0;color:#277dbd;text-decoration:none;font-size:12px;white-space:nowrap}
+.detail-heading h1{min-width:0;margin:0;font-size:20px;font-weight:650;line-height:1.5;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.detail-channel{flex-shrink:0;max-width:30%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size: var(--text-sm);color:var(--muted)}
+.detail-source{display:inline-flex;align-items:center;gap:7px;margin-left:auto;flex-shrink:0;color:var(--accent);text-decoration:none;font-size: var(--text-xs);white-space:nowrap}
 .detail-source .icon{width:15px;height:15px}
-.detail-overview{margin:0 0 14px;font-size:12px;color:#7890a3}
+.detail-header-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-left: auto;
+}
+.remove-post-dialog {
+  width: min(440px, calc(100vw - 32px));
+  padding: 22px;
+}
+.remove-post-dialog::backdrop { background: rgb(14 28 22 / 45%); }
+.remove-post-dialog h2 { margin: 0 0 10px; font-size: var(--text-heading); }
+.remove-post-dialog p { margin: 0 0 18px; }
+.remove-post-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.detail-overview{margin:0 0 14px;font-size: var(--text-sm);color:var(--muted)}
 .detail-overview>summary{cursor:pointer;line-height:1.8;padding:3px 0}
-.detail-overview>summary>span{margin-left:14px;color:#527b98}
+.detail-overview>summary>span{margin-left:14px;color:var(--muted)}
 .detail-overview-body{padding:10px 0 2px}
-.detail-overview-text{margin:0 0 10px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.8;color:#60798d;max-width:1000px}
-.detail-overview-body>.btn{font-size:12px;min-height:33px;background:#fff}
+.detail-overview-text{margin:0 0 10px;white-space:pre-wrap;overflow-wrap:anywhere;font-size: var(--text-sm);line-height:1.8;color:var(--muted);max-width:1000px}
+.detail-overview-body>.btn{font-size: var(--text-xs);min-height: var(--control-height);background:var(--surface)}
 .detail-comments{min-width:0}
 .comments-heading{display:flex;align-items:center;gap:10px 16px;flex-wrap:wrap;margin-bottom:10px}
-.comments-heading h2{margin:0;font-size:18px;color:#2c4e68;line-height:1.6;white-space:nowrap}
-.comments-heading h2>span{font-size:13px;color:#8ca0af;font-weight:500;margin-left:7px}
+.comments-heading h2{margin:0;font-size: var(--text-heading);color:var(--ink);line-height:1.6;white-space:nowrap}
+.comments-heading h2>span{font-size: var(--text-sm);color:var(--muted);font-weight:500;margin-left:7px}
 .comment-reading-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-left:auto}
-.comment-reading-actions>.btn{min-height:33px;font-size:12px}
-.reading-indicator{font-size:12px;color:#567b95}
-.reading-progress,.reading-notice,.detail-note{font-size:12px;line-height:1.8;color:#6c8699;margin:8px 0}
-.reading-notice{color:#5f8b77}
+.comment-reading-actions>.btn{min-height: var(--control-height);font-size: var(--text-xs)}
+.reading-indicator{font-size: var(--text-xs);color:var(--muted)}
+.reading-progress,.reading-notice,.detail-note{font-size: var(--text-xs);line-height:1.8;color:var(--muted);margin:8px 0}
+.reading-notice{color:var(--success)}
 .comments-filters{display:flex;align-items:center;justify-content:space-between;gap:14px;margin:0 0 9px}
 .comments-filters fieldset{display:flex;flex-wrap:wrap;gap:7px;border:0;padding:0;margin:0}
-.filter-chip{min-height:33px;font-size:12px;border:1px solid #dfe8f0;border-radius:6px;padding:6px 13px;background:#fff;color:#6c8497;cursor:pointer}
-.filter-chip.selected{background:#eaf3fd;border-color:#bad4ec;color:#2878b8}
+.filter-chip{min-height:33px;font-size: var(--text-xs);border:1px solid var(--line);border-radius: var(--control-radius);padding:6px 13px;background:var(--surface);color:var(--muted);cursor:pointer}
+.filter-chip.selected{background:var(--accent-wash);border-color:var(--accent-line);color:var(--accent)}
 .filter-chip:disabled{cursor:default;opacity:.6}
-.local-refresh{display:inline-flex;align-items:center;gap:6px;border:0;background:none;color:#7e97aa;font-size:11px;cursor:pointer;white-space:nowrap;padding:7px 0 7px 9px}
+.local-refresh{display:inline-flex;align-items:center;gap:6px;border:0;background:none;color:var(--muted);font-size: var(--text-sm);cursor:pointer;white-space:nowrap;min-height:44px;padding:7px 0 7px 9px}
 .local-refresh .icon{width:13px;height:13px}
 .local-refresh:disabled{opacity:.5;cursor:default}
-.media-page-heading{display:flex;justify-content:space-between;gap:12px;font-size:11px;color:#8ba1b2;line-height:1.8;margin-bottom:10px}
-.media-end{font-size:11px;text-align:center;color:#9aabb8;padding:15px 0 10px}
-.main-source-group{margin:20px 0 0;border:1px solid #e1eaf1;border-radius:9px;background:#fff;padding:0 16px}
-.main-source-group>summary{font-size:13px;color:#5e7c94;cursor:pointer;padding:12px 0}
-.main-source-group>summary>span{font-size:12px;color:#94a6b4;margin-left:8px}
+.media-page-heading{font-size: var(--text-sm);color:var(--muted);margin:0 0 10px}
+.main-source-group{margin:20px 0 0;border:1px solid var(--line);border-radius: var(--radius);background:var(--surface);padding:0 16px}
+.main-source-group>summary{font-size: var(--text-sm);color:var(--muted);cursor:pointer;padding:12px 0}
+.main-source-group>summary>span{font-size: var(--text-xs);color:var(--muted);margin-left:8px}
 .main-source-group[open]{padding-bottom:16px}
-.reading-details{border-top:1px solid #e3eaf0;margin-top:18px;padding:13px 2px;color:#839aaa}
-.reading-details>summary{font-size:12px;cursor:pointer}
-.reading-details-body{padding-top:13px;font-size:12px;color:#8096a7;line-height:1.9}
+.reading-details{border-top:1px solid var(--line);margin-top:18px;padding:13px 2px;color:var(--muted)}
+.reading-details>summary{font-size: var(--text-xs);cursor:pointer}
+.reading-details-body{padding-top:13px;font-size: var(--text-xs);color:var(--muted);line-height:1.9}
 .reading-details-body p{margin:0 0 9px}
-.reading-warnings{padding-left:19px;color:#9b896c;overflow-wrap:anywhere}
+.reading-warnings{padding-left:19px;color:var(--warning);overflow-wrap:anywhere}
 .message-links{display:flex;flex-wrap:wrap;gap:9px 20px;margin:13px 0}
-.message-links a{color:#4285b5;text-decoration:none;font-size:12px}
-.identity-details{font-size:11px}
+.message-links a{color:var(--muted);text-decoration:none;font-size: var(--text-xs)}
+.identity-details{font-size: var(--text-xs)}
 .identity-details>summary{cursor:pointer}
 .identity-details dl{display:grid;grid-template-columns:70px minmax(0,1fr);gap:6px 12px}
 .identity-details dd{margin:0;overflow-wrap:anywhere}
-.notice{font-size:12px;line-height:1.8;margin:10px 0}
+.notice{font-size: var(--text-xs);line-height:1.8;margin:10px 0}
 .notice>span{overflow-wrap:anywhere}
-.notice>.btn{margin-left:auto;font-size:12px}
-.detail-loading{font-size:13px;color:#7f98ab;padding:55px 20px;text-align:center}
-:deep(.reading-media.cards){grid-template-columns:repeat(auto-fill,minmax(235px,1fr));gap:20px}:deep(.reading-media.cards .media-collection-item){border-radius:10px;contain-intrinsic-size:auto 345px}:deep(.reading-media.cards .collection-image){height:205px}:deep(.reading-media.cards .collection-description){padding:13px 15px 9px;min-height:85px}:deep(.reading-media.cards .collection-description p){-webkit-line-clamp:2}:deep(.reading-media.cards .collection-meta){padding:0 15px 14px}:deep(.collection-description strong){font-size:13px;color:#3e627d}:deep(.collection-description p){font-size:12px;color:#7891a4;line-height:1.85}:deep(.collection-description small),:deep(.collection-meta),:deep(.collection-meta small){font-size:11px}:deep(.reading-media.list .media-collection-item){grid-template-columns:128px minmax(0,1fr) 80px 120px;gap:18px;padding:17px}:deep(.reading-media.list .collection-image){width:128px;height:96px}:deep(.reading-media.list .collection-description p){-webkit-line-clamp:3}:deep(.collection-empty){font-size:13px;line-height:1.9;padding:60px 18px;background:#f5f9fc;border:1px dashed #dce7ef}:deep(.infinite-load){font-size:12px}:deep(a:focus-visible),button:focus-visible,summary:focus-visible{outline:2px solid #3889c8;outline-offset:3px}
+.notice>.btn{margin-left:auto;font-size: var(--text-xs)}
+.detail-loading{font-size: var(--text-sm);color:var(--muted);padding:55px 20px;text-align:center}
+:deep(.reading-media.cards){grid-template-columns:repeat(auto-fill,minmax(235px,1fr));gap:20px}:deep(.reading-media.cards .media-collection-item){border-radius: var(--radius);contain-intrinsic-size:auto 345px}:deep(.reading-media.cards .collection-image){height:205px}:deep(.reading-media.cards .collection-description){padding:13px 15px 9px;min-height:85px}:deep(.reading-media.cards .collection-description p){-webkit-line-clamp:2}:deep(.reading-media.cards .collection-meta){padding:0 15px 14px}:deep(.reading-media.list .media-collection-item){grid-template-columns:128px minmax(0,1fr) 80px 120px;gap:18px;padding:17px}:deep(.reading-media.list .collection-image){width:128px;height:96px}:deep(.reading-media.list .collection-description p){-webkit-line-clamp:3}:deep(.collection-empty){font-size: var(--text-sm);line-height:1.9;padding:60px 18px;background:var(--surface-subtle);border:1px dashed var(--line)}:deep(.infinite-load){font-size: var(--text-xs)}:deep(a:focus-visible),button:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 @media(min-width:1600px){:deep(.reading-media.cards){grid-template-columns:repeat(auto-fill,minmax(260px,1fr))}:deep(.reading-media.cards .collection-image){height:225px}}
 @media(max-width:950px){.detail-toolbar{flex-wrap:wrap;gap:8px 12px}.detail-heading{flex-wrap:wrap;gap:0 10px}.detail-heading h1{max-width:100%}.detail-channel{max-width:100%}:deep(.reading-media.cards){grid-template-columns:repeat(auto-fill,minmax(205px,1fr));gap:15px}:deep(.reading-media.cards .collection-image){height:185px}}
-@media(max-width:600px){.detail-toolbar{padding-bottom:10px}.detail-heading{flex-basis:calc(100% - 145px)}.detail-source{font-size:11px}.detail-channel{font-size:11px}.comments-heading{gap:7px 10px}.comments-heading h2{margin-right:auto}.comment-reading-actions{order:1;flex-basis:100%;justify-content:flex-start;margin-left:0}.comments-filters{align-items:flex-start;gap:8px}.filter-chip{padding:5px 10px;font-size:11px}.local-refresh{font-size:10px}.media-page-heading{flex-wrap:wrap}:deep(.reading-media.cards){grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}:deep(.reading-media.cards .collection-image){height:150px}:deep(.reading-media.cards .collection-description){padding:10px 11px 7px;min-height:80px}:deep(.reading-media.cards .collection-meta){padding:0 11px 11px}:deep(.reading-media.list .media-collection-item){grid-template-columns:85px minmax(0,1fr);gap:7px 12px;padding:13px}:deep(.reading-media.list .collection-image){width:85px;height:75px;grid-row:span 3}:deep(.reading-media.list .collection-meta){display:flex;gap:9px}}
+@media(max-width:600px){.detail-toolbar{padding-bottom:10px}.detail-heading{flex-basis:calc(100% - 145px)}.detail-source{font-size: var(--text-xs)}.comments-heading{gap:7px 10px}.comments-heading h2{margin-right:auto}.comment-reading-actions{order:1;flex-basis:100%;justify-content:flex-start;margin-left:0}.comments-filters{align-items:flex-start;gap:8px}.filter-chip{padding:5px 10px;font-size: var(--text-xs)}.media-page-heading{flex-wrap:wrap}:deep(.reading-media.cards){grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}:deep(.reading-media.cards .collection-image){height:150px}:deep(.reading-media.cards .collection-description){padding:10px 11px 7px;min-height:80px}:deep(.reading-media.cards .collection-meta){padding:0 11px 11px}:deep(.reading-media.list .media-collection-item){grid-template-columns:85px minmax(0,1fr);gap:7px 12px;padding:13px}:deep(.reading-media.list .collection-image){width:85px;height:75px;grid-row:span 3}:deep(.reading-media.list .collection-meta){display:flex;gap:9px}}
 @media(max-width:380px){:deep(.reading-media.cards){grid-template-columns:minmax(0,1fr)}:deep(.reading-media.cards .collection-image){height:200px}}
 </style>

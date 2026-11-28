@@ -19,22 +19,3 @@ export interface ImportPreview {
   warnings: string[]
 }
 export interface ImportedPost { post: Post; created: boolean }
-export interface ImportRun {
-  channelId: string
-  runId: string
-  revision: number
-  status: 'READY' | 'COMPLETE' | 'BLOCKED'
-  processed: number
-  created: number
-  updated: number
-  incomplete: number
-  exhausted: boolean
-  warning: string | null
-}
-export interface ImportProgress {
-  completed: number
-  total: number
-  created: number
-  updated: number
-  status: 'running' | 'complete' | 'stopped' | 'failed'
-}

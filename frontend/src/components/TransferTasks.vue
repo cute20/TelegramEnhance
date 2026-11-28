@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AppIcon from './AppIcon.vue'
 import {computed,nextTick,onBeforeUnmount,ref,watch} from 'vue'
 import {api,ApiError} from '../api'
 import type {TaskCategory} from '../taskCategories'
@@ -19,6 +20,11 @@ const deleteUnknown=ref<Record<string,boolean>>({})
 const scanDetails=ref<Record<string,ScanDetail>>({}),scanErrors=ref<Record<string,string>>({}),scanLoading=ref('')
 let scanRequest=0
 const pauseOperation=ref(''),pauseReceipt=ref<PauseReceipt|null>(null),pauseUnknown=ref(false),pausePending=ref(false)
+type PauseScope = { uploads: number; downloads: number; uploadRules: number; downloadRules: number; scans: number }
+const pauseDialog = ref<HTMLDialogElement | null>(null)
+const pauseScope = ref<PauseScope | null>(null)
+const pauseScopeError = ref('')
+let pauseScopeRequest = 0
 let disposed=false,generation=0,actionRequest=0,pending=false,queued=false,timer:ReturnType<typeof setTimeout>|undefined
 const tabs:{id:CenterKind;label:string}[]=[{id:'all',label:'全部'},{id:'upload',label:'上传'},{id:'download',label:'下载'},{id:'scan',label:'扫描'}]
 const statuses:{id:Exclude<CenterStatus,'all'>;label:string;description?:string}[]=[{id:'active',label:'进行中'},{id:'attention',label:'需要处理'},{id:'waiting',label:'等待 / 暂停'},{id:'completed',label:'已结束',description:'包括已完成和已取消的任务；以每行具体状态为准。'}]
@@ -98,6 +104,35 @@ async function performAction(row:CenterRow,verb:string){
 }
 function operationKey(){return 'transfer-center-pause:'+props.accountId}
 function rememberOperation(){try{if(pauseOperation.value)sessionStorage.setItem(operationKey(),pauseOperation.value)}catch{/* Server receipt remains queryable. */}}
+function cancelPauseConfirmation() {
+  pauseScopeRequest++
+  pauseDialog.value?.close()
+  pauseScope.value = null
+  pauseScopeError.value = ''
+}
+async function openPauseConfirmation() {
+  if (!ready() || pausePending.value || busy.value || pauseUnknown.value || !pauseDialog.value) return
+  const request = ++pauseScopeRequest
+  pauseScope.value = null
+  pauseScopeError.value = ''
+  if (!pauseDialog.value.open) pauseDialog.value.showModal()
+  try {
+    const scope = await api<PauseScope>('/transfers/center/pause-all/scope')
+    if (request !== pauseScopeRequest) return
+    if (!scope || ![scope.uploads, scope.downloads, scope.uploadRules, scope.downloadRules, scope.scans]
+      .every(count => Number.isSafeInteger(count) && count >= 0)) throw new Error('影响范围无法确认。')
+    pauseScope.value = scope
+  } catch (cause) {
+    if (request !== pauseScopeRequest) return
+    pauseScopeError.value = cause instanceof Error ? cause.message : '影响范围读取失败。'
+    access(cause)
+  }
+}
+function confirmPause() {
+  if (!pauseDialog.value?.open || !pauseScope.value || !ready() || pausePending.value || busy.value || pauseUnknown.value) return
+  cancelPauseConfirmation()
+  void pauseAll()
+}
 async function pauseAll(repeat=false){
   if(!ready()||pausePending.value||busy.value||pauseUnknown.value&&!repeat)return
   if(!repeat){pauseOperation.value=crypto.randomUUID();pauseReceipt.value=null;rememberOperation()}
@@ -115,38 +150,187 @@ async function lookupPause(){
 watch([()=>props.authorized,()=>props.available,()=>props.accountId],()=>{generation++;stop();page.value=null;detail.value=null;error.value='';notice.value='';busy.value='';loading.value=false;offset.value=0;pauseReceipt.value=null;pauseOperation.value='';pauseUnknown.value=false;pausePending.value=false;try{const saved=sessionStorage.getItem(operationKey());if(saved&&/^[0-9a-f-]{36}$/.test(saved)){pauseOperation.value=saved;pauseUnknown.value=true}}catch{}void load()},{immediate:true})
 watch([()=>props.authorized,()=>props.accountId],()=>{actionRequest++;scanRequest++;scanDetails.value={};scanErrors.value={};scanLoading.value='';cachedDetails.value=[];deleteUnknown.value={}})
 watch([()=>props.authorized,()=>props.available,()=>props.accountId,()=>props.active],()=>clearDeleteConfirmation(),{flush:'sync'})
+watch([()=>props.authorized,()=>props.available,()=>props.accountId,()=>props.active],cancelPauseConfirmation,{flush:'sync'})
 watch(()=>props.category,category=>{if(category&&selected.value!==categoryKind(category)){clearDeleteConfirmation();selected.value=categoryKind(category);offset.value=0;generation++;detail.value=null;void load()}})
 watch([()=>props.active,()=>props.refreshVersion],()=>{clearDeleteConfirmation();generation++;stop();loading.value=false;if(ready())void load()})
-onBeforeUnmount(()=>{clearDeleteConfirmation();disposed=true;generation++;scanRequest++;stop()})
+onBeforeUnmount(()=>{clearDeleteConfirmation();cancelPauseConfirmation();disposed=true;generation++;scanRequest++;stop()})
 </script>
 <template>
   <section class="transfer-tasks" aria-label="统一任务中心">
-    <div class="center-counts"><button v-for="item in statuses" :key="item.id" type="button" :class="['count-card',item.id,{selected:status===item.id}]" :aria-pressed="status===item.id" :title="item.description" @click="filter(status===item.id?'all':item.id)"><strong>{{page?.counts[item.id]??'—'}}</strong><span>{{item.label}}</span></button></div>
-    <div class="center-toolbar"><div class="center-tabs" role="group" aria-label="任务类型"><button v-for="tab in tabs" :key="tab.id" type="button" :class="{selected:selected===tab.id}" :aria-pressed="selected===tab.id" @click="select(tab.id)">{{tab.label}}</button></div><div class="center-tools"><label>状态 <select :value="status" @change="filter(($event.target as HTMLSelectElement).value as CenterStatus)"><option value="all">全部状态</option><option v-for="item in statuses" :key="item.id" :value="item.id">{{item.label}}</option></select></label><button class="btn" :disabled="!ready()||loading" @click="load()">刷新</button><button class="btn" :disabled="!ready()||pausePending||!!busy||pauseUnknown" @click="pauseAll()">{{pausePending?'正在受理…':'全部暂停'}}</button></div></div>
-    <p v-if="!authorized||!accountId" class="center-empty">连接 Telegram 后查看当前账号的任务。</p><p v-else-if="!available" class="notice warning">本机服务暂不可用，任务读取已暂停。</p>
+    <div v-show="authorized" class="center-overview">
+      <div class="center-counts" role="group" aria-label="按任务状态筛选">
+        <button v-for="item in statuses" :key="item.id" type="button" :class="['count-card',item.id,{selected:status===item.id}]" :aria-pressed="status===item.id" :title="item.description" @click="filter(status===item.id?'all':item.id)">
+          <strong>{{ page?.counts[item.id] ?? '—' }}</strong><span>{{ item.label }}</span>
+        </button>
+      </div>
+      <button type="button" class="btn quiet center-pause" :disabled="!ready() || pausePending || !!busy || pauseUnknown" @click="openPauseConfirmation">{{ pausePending ? '正在受理…' : '暂停整个账号' }}</button>
+    </div>
+    <div v-show="authorized" class="center-toolbar">
+      <div class="segmented center-tabs" role="group" aria-label="任务类型">
+        <button v-for="tab in tabs" :key="tab.id" type="button" :aria-pressed="selected === tab.id" @click="select(tab.id)">{{ tab.label }}</button>
+      </div>
+      <div class="center-tools">
+        <button v-if="status !== 'all'" type="button" class="btn quiet" @click="filter('all')">清除状态筛选</button>
+        <button type="button" class="btn" :disabled="!ready() || loading" @click="load()"><AppIcon name="refresh" />刷新</button>
+      </div>
+    </div>
+    <dialog ref="pauseDialog" class="app-dialog center-delete-dialog" aria-labelledby="center-pause-title" aria-describedby="center-pause-description" @cancel.prevent="cancelPauseConfirmation">
+      <h2 id="center-pause-title">暂停整个账号</h2>
+      <p id="center-pause-description">暂停当前账号的传输与扫描，并停用已启用的自动规则。执行时会按当时的状态重新核对。</p>
+      <ul v-if="pauseScope" class="center-pause-scope">
+        <li>暂停 {{ pauseScope.uploads }} 个上传、{{ pauseScope.downloads }} 个下载、{{ pauseScope.scans }} 项扫描</li>
+        <li>停用 {{ pauseScope.uploadRules }} 条上传规则、{{ pauseScope.downloadRules }} 条下载规则</li>
+      </ul>
+      <p v-else-if="pauseScopeError" role="alert">{{ pauseScopeError }}</p>
+      <p v-else role="status">正在核对影响范围…</p>
+      <div class="delete-actions">
+        <button type="button" class="btn" autofocus @click="cancelPauseConfirmation">取消</button>
+        <button v-if="pauseScopeError" type="button" class="btn" @click="openPauseConfirmation">重试</button>
+        <button v-else type="button" class="btn danger" :disabled="!pauseScope || !ready() || !!busy" @click="confirmPause">确认暂停</button>
+      </div>
+    </dialog>
+    <p v-if="!authorized || !accountId" class="center-empty center-placeholder">连接 Telegram 后查看任务。</p>
+    <p v-else-if="!available" class="notice warning">本机服务暂不可用。</p>
     <div v-if="error" class="notice danger" role="alert">{{error}}</div><div v-if="notice" class="notice" role="status">{{notice}}</div>
     <section v-if="pauseReceipt||pauseUnknown" class="center-receipt" aria-label="全部暂停回执"><strong>全部暂停 · {{pauseReceipt?.state==='COMPLETED'?'受理结束':pauseReceipt?.state==='NEEDS_REVIEW'?'中断后待核对':'结果待核对'}}</strong><p v-if="pauseReceipt">受理 {{pauseReceipt.accepted.length}} 项 · 未确认 {{pauseReceipt.failed.length}} 项 · 处理中 / 中断待核对 {{pauseReceipt.pending.length}} 项</p><p v-if="pauseReceipt" v-for="warning in pauseReceipt.warnings" :key="warning">{{warning}}</p><ul v-if="pauseReceipt?.failed.length"><li v-for="item in pauseReceipt.failed" :key="item.category+item.id">{{item.category}} · {{item.id}}：{{item.message}}</li></ul><p><small>操作号：{{pauseOperation}}</small></p><div class="receipt-actions"><button class="btn" :disabled="pausePending||!ready()" @click="lookupPause">核对本次暂停结果</button><button v-if="pauseUnknown&&!pauseReceipt" class="btn" :disabled="pausePending||!ready()" @click="pauseAll(true)">提交同一操作号</button></div></section>
-    <div class="center-table-wrap"><table class="center-table"><thead><tr><th>任务</th><th>状态 / 阶段</th><th>进度</th><th>操作</th></tr></thead><tbody>
-      <tr v-if="!page?.items.length"><td colspan="4" class="center-empty">{{loading?'正在读取任务…':'当前筛选下没有任务'}}</td></tr>
+    <div v-show="authorized" class="center-table-wrap" :aria-busy="loading"><table class="data-table center-table" role="table" aria-label="任务列表"><thead><tr><th scope="col">任务</th><th scope="col">状态</th><th scope="col">进度</th><th scope="col">操作</th></tr></thead><tbody>
+      <tr v-if="!page?.items.length"><td colspan="4" class="center-empty"><span role="status">{{ loading ? '正在读取任务…' : error ? '任务列表读取失败' : '当前筛选下没有任务' }}</span></td></tr>
       <template v-for="row in page?.items??[]" :key="row.category+':'+row.id"><tr :class="{expanded:detail?.category===row.category&&detail?.id===row.id}">
-        <td class="task-name" :title="row.targetDirectory?'保存目录：'+row.targetDirectory:row.subtitle"><div class="task-title-line"><span class="kind-badge">{{row.kind==='upload'?'↑ 上传':row.kind==='download'?'↓ 下载':'扫描'}}</span><strong :title="row.title">{{row.title||'未命名任务'}}</strong></div><small :title="row.subtitle">{{row.subtitle}}</small></td>
-        <td><span :class="['center-state',row.state==='CANCELLED'?'cancelled':row.statusGroup]">{{centerStateLabels[row.state]??row.state}}</span><small>{{centerPhaseLabels[row.phase]??row.phase}}</small><template v-if="row.category==='download'&&row.state==='QUEUED'&&row.phase==='RETRY_WAIT'"><small class="retry-schedule">{{row.retry?centerRetrySummary(row):'已安排自动重试，可打开详情核对时间。'}}</small><small class="retry-help">无需手动继续；暂停会取消自动重试。</small></template><small v-if="row.error" :class="['row-error',{'retry-reason':row.phase==='RETRY_WAIT'}]" :title="row.error">{{row.error}}</small></td>
-        <td class="task-progress"><div class="progress-summary"><strong v-if="centerProgress(row)!==null">{{centerProgress(row)}}%</strong><span v-if="centerProgress(row)!==null&&row.totalBytes">{{formatMediaBytes(row.transferredBytes)}} / {{formatMediaBytes(row.totalBytes)}}</span><span v-else-if="centerProgress(row)===null">已观察 {{row.resolvedFiles}} 项 · 总量未知</span></div><div v-if="centerProgress(row)!==null" class="progress-track" role="progressbar" :aria-valuenow="centerProgress(row)!" aria-valuemin="0" aria-valuemax="100" :aria-label="row.kind==='upload'?'字节上传进度，正式回执另行核对':row.kind==='download'?'处理进度，下载字节与保存回执分别显示':'已处理进度'"><span :style="{width:centerProgress(row)+'%'}"></span></div><small class="progress-facts"><span v-if="row.kind==='upload'">已归档 {{row.resolvedFiles}} / {{row.totalFiles}}</span><template v-else-if="row.kind==='download'"><span>已处理 {{row.resolvedFiles}} / {{row.totalFiles}}</span><span v-if="row.skippedFiles">跳过 {{row.skippedFiles}}</span><span>写入 {{formatMediaBytes(row.writtenBytes)}}</span></template><span v-if="row.speedBytesPerSecond!==null">{{formatMediaBytes(row.speedBytesPerSecond)}}/s<span v-if="row.etaSeconds!==null"> · {{centerEta(row.etaSeconds)}}</span></span></small></td>
+        <td class="task-name" :title="row.targetDirectory?'保存目录：'+row.targetDirectory:row.subtitle"><div class="task-title-line"><span class="kind-badge"><AppIcon :name="row.kind === 'scan' ? 'search' : row.kind" />{{ row.kind === 'upload' ? '上传' : row.kind === 'download' ? '下载' : '扫描' }}</span><strong :title="row.title">{{row.title||'未命名任务'}}</strong></div><small :title="row.subtitle">{{row.subtitle}}</small></td>
+        <td><span :class="['center-state',row.state==='CANCELLED'?'cancelled':row.statusGroup]">{{centerStateLabels[row.state]??row.state}}</span><small v-if="(centerPhaseLabels[row.phase] ?? row.phase) !== (centerStateLabels[row.state] ?? row.state)">{{ centerPhaseLabels[row.phase] ?? row.phase }}</small><template v-if="row.category==='download'&&row.state==='QUEUED'&&row.phase==='RETRY_WAIT'"><small class="retry-schedule">{{row.retry?centerRetrySummary(row):'已安排自动重试，可打开详情核对时间。'}}</small><small class="retry-help">无需手动继续；暂停会取消自动重试。</small></template><small v-if="row.error" :class="['row-error',{'retry-reason':row.phase==='RETRY_WAIT'}]" :title="row.error">{{row.error}}</small></td>
+        <td class="task-progress"><div class="progress-summary"><strong v-if="centerProgress(row)!==null">{{centerProgress(row)}}%</strong><span v-if="centerProgress(row)!==null&&row.totalBytes">{{formatMediaBytes(row.transferredBytes)}} / {{formatMediaBytes(row.totalBytes)}}</span><span v-else-if="centerProgress(row)===null">已观察 {{row.resolvedFiles}} 项 · 总量未知</span></div><div v-if="centerProgress(row)!==null" class="progress-track" role="progressbar" :aria-valuenow="centerProgress(row)!" aria-valuemin="0" aria-valuemax="100" :aria-label="row.kind==='upload'?'字节上传进度，正式回执另行核对':row.kind==='download'?'处理进度，下载字节与保存回执分别显示':'已处理进度'"><span :style="{width:centerProgress(row)+'%'}"></span></div><small class="progress-facts"><span v-if="row.kind==='upload'">已归档 {{row.resolvedFiles}} / {{row.totalFiles}}</span><template v-else-if="row.kind==='download'"><span>已处理 {{row.resolvedFiles}} / {{row.totalFiles}}</span><span v-if="row.skippedFiles">跳过 {{row.skippedFiles}}</span></template><span v-if="row.speedBytesPerSecond!==null">{{formatMediaBytes(row.speedBytesPerSecond)}}/s<span v-if="row.etaSeconds!==null"> · {{centerEta(row.etaSeconds)}}</span></span></small></td>
         <td class="task-actions"><button v-for="verb in row.actions.filter(value=>value!=='retry-check')" :key="verb" class="btn" :disabled="!!busy||pausePending||!ready()||verb==='delete'&&!!deleteUnknown[detailKey(row)]" @click="action(row,verb)">{{centerActionLabel(row,verb)}}</button><button class="btn detail-button" :id="'task-open-'+row.category+'-'+row.id" :aria-expanded="detail?.category===row.category&&detail?.id===row.id" @click="openDetail(row)">{{detail?.category===row.category&&detail?.id===row.id?'收起':'详情'}}</button></td>
       </tr></template>
     </tbody></table></div>
-    <section v-for="saved in cachedDetails" :key="saved.category+saved.id" v-show="detailActive(saved)" class="center-detail-panel" :id="'task-detail-'+saved.category+'-'+saved.id" tabindex="-1" aria-label="任务详情" @keydown.esc.stop="closeDetail"><header class="detail-heading"><h3>任务详情</h3><button class="btn" @click="closeDetail">关闭详情</button></header><UploadTasks v-if="saved.category==='upload'" :focus-id="saved.detailId" :authorized="authorized" :available="available" :account-id="accountId" :active="detailActive(saved)" :refresh-version="detailRefresh" @access-error="emit('accessError',$event)"/><DownloadTasks v-else-if="saved.category==='download'" :focus-id="saved.detailId" :authorized="authorized" :available="available" :account-id="accountId" :active="detailActive(saved)" :refresh-version="detailRefresh" @access-error="emit('accessError',$event)"/><DownloadBatches v-else-if="saved.category==='batch'" :focus-id="saved.detailId" :authorized="authorized" :available="available" :account-id="accountId" :active="detailActive(saved)" :refresh-version="detailRefresh" @access-error="emit('accessError',$event)"/><RuleDownloadTasks v-else-if="saved.category==='rule-download'" :focus-id="saved.detailId" :authorized="authorized" :available="available" :account-id="accountId" :active="detailActive(saved)" :refresh-version="detailRefresh" @access-error="emit('accessError',$event)"/><div v-else class="scan-detail"><strong>{{centerScanScope(saved)}} · {{saved.title}}</strong><p>{{centerPhaseLabels[saved.phase]??saved.phase}} · {{scanState(saved)}}</p><p>已观察 / 处理 {{saved.resolvedFiles}} 项{{saved.totalFiles?'，当前清单共 '+saved.totalFiles+' 项':'，未推断尚未读取的总量'}}。</p><p v-if="saved.targetDirectory">处理位置：<code>{{saved.targetDirectory}}</code></p><p v-if="saved.error">{{saved.error}}</p><section v-if="registeredScan(saved)" class="scan-snapshot" aria-label="已登记扫描详情"><p v-if="scanLoading===detailKey(saved)" role="status">正在核对已登记的扫描详情…</p><p v-if="scanErrors[detailKey(saved)]" class="scan-read-error" role="status">{{scanErrors[detailKey(saved)]}}</p><dl v-if="scanDetails[detailKey(saved)]"><dt>记录归属</dt><dd>{{scanDetails[detailKey(saved)]!.current?'当前会话记录':'历史记录 · 只读'}}</dd><dt>检查点状态</dt><dd>{{centerStateLabels[scanDetails[detailKey(saved)]!.state]??scanDetails[detailKey(saved)]!.state}}</dd><dt>原始 scanId / runId</dt><dd><code>{{scanDetails[detailKey(saved)]!.sourceId}}</code></dd><dt>修订号</dt><dd>{{scanDetails[detailKey(saved)]!.revision}}</dd></dl><button class="btn" type="button" :disabled="scanLoading===detailKey(saved)||!ready()" @click="loadScanDetail(saved)">重新核对详情</button><p class="scan-read-note">仅在打开或手动核对时读取详情，不认领、不恢复、不执行下一步。</p></section><p>{{scanHint(saved)}}</p><details class="scan-identity"><summary>检查点与历史记录</summary><p>原检查点：<code>{{saved.detailId}}</code></p><p>历史记录：<code>{{saved.id}}</code></p></details></div></section>
-    <footer class="center-footer"><span>共 {{page?.total??0}} 条 · 按最近更新排序</span><div><button class="btn" :disabled="offset===0||loading||!ready()" @click="paginate(-1)">上一页</button><span>{{pageNumber}} / {{pageCount}}</span><button class="btn" :disabled="offset+limit>=(page?.total??0)||loading||!ready()" @click="paginate(1)">下一页</button></div></footer>
-    <p class="center-note progress-note">字节进度不代表完成；上传需正式回执并归档，下载需保存回执。“已结束”包含已完成和已取消，以每行具体状态为准。</p>
+    <section v-for="saved in cachedDetails" :key="saved.category+saved.id" v-show="detailActive(saved)" class="center-detail-panel" :id="'task-detail-'+saved.category+'-'+saved.id" tabindex="-1" aria-label="任务详情" @keydown.esc.stop="closeDetail"><header class="detail-heading"><h3>任务详情</h3><button class="btn" @click="closeDetail">关闭详情</button></header><UploadTasks v-if="saved.category==='upload'" :focus-id="saved.detailId" :authorized="authorized" :available="available" :account-id="accountId" :active="detailActive(saved)" :refresh-version="detailRefresh" @access-error="emit('accessError',$event)"/><DownloadTasks v-else-if="saved.category==='download'" :focus-id="saved.detailId" :authorized="authorized" :available="available" :account-id="accountId" :active="detailActive(saved)" :refresh-version="detailRefresh" @access-error="emit('accessError',$event)"/><DownloadBatches v-else-if="saved.category==='batch'" :focus-id="saved.detailId" :authorized="authorized" :available="available" :account-id="accountId" :active="detailActive(saved)" :refresh-version="detailRefresh" @access-error="emit('accessError',$event)"/><RuleDownloadTasks v-else-if="saved.category==='rule-download'" :focus-id="saved.detailId" :authorized="authorized" :available="available" :account-id="accountId" :active="detailActive(saved)" :refresh-version="detailRefresh" @access-error="emit('accessError',$event)"/><div v-else class="scan-detail"><strong>{{centerScanScope(saved)}} · {{saved.title}}</strong><p>{{centerPhaseLabels[saved.phase]??saved.phase}} · {{scanState(saved)}}</p><p>已观察 / 处理 {{saved.resolvedFiles}} 项{{ saved.totalFiles ? ' / ' + saved.totalFiles + ' 项' : '' }}。</p><p v-if="saved.targetDirectory">处理位置：<code>{{saved.targetDirectory}}</code></p><p v-if="saved.error">{{saved.error}}</p><section v-if="registeredScan(saved)" class="scan-snapshot" aria-label="已登记扫描详情"><p v-if="scanLoading===detailKey(saved)" role="status">正在核对已登记的扫描详情…</p><p v-if="scanErrors[detailKey(saved)]" class="scan-read-error" role="status">{{scanErrors[detailKey(saved)]}}</p><dl v-if="scanDetails[detailKey(saved)]"><dt>记录归属</dt><dd>{{scanDetails[detailKey(saved)]!.current?'当前会话记录':'历史记录 · 只读'}}</dd><dt>检查点状态</dt><dd>{{centerStateLabels[scanDetails[detailKey(saved)]!.state]??scanDetails[detailKey(saved)]!.state}}</dd><dt>原始 scanId / runId</dt><dd><code>{{scanDetails[detailKey(saved)]!.sourceId}}</code></dd><dt>修订号</dt><dd>{{scanDetails[detailKey(saved)]!.revision}}</dd></dl><button class="btn" type="button" :disabled="scanLoading===detailKey(saved)||!ready()" @click="loadScanDetail(saved)">重新核对详情</button></section><p>{{scanHint(saved)}}</p><details class="scan-identity"><summary>检查点与历史记录</summary><p>原检查点：<code>{{saved.detailId}}</code></p><p>历史记录：<code>{{saved.id}}</code></p></details></div></section>
+    <footer v-if="page?.total" class="center-footer"><span>共 {{ page.total }} 条</span><div v-if="pageCount > 1"><button class="btn" :disabled="offset===0||loading||!ready()" @click="paginate(-1)">上一页</button><span>{{pageNumber}} / {{pageCount}}</span><button class="btn" :disabled="offset+limit>=(page?.total??0)||loading||!ready()" @click="paginate(1)">下一页</button></div></footer>
     <p v-for="warning in page?.warnings??[]" :key="warning" class="center-note">{{warning}}</p>
-    <dialog ref="deleteDialog" class="center-delete-dialog" aria-labelledby="center-delete-title" aria-describedby="center-delete-description" @cancel.prevent="cancelDelete"><template v-if="deleteConfirmation"><h2 id="center-delete-title">删除任务</h2><strong>{{deleteConfirmation.row.title||'未命名任务'}}</strong><p v-if="deleteConfirmation.row.targetDirectory" class="delete-directory">保存目录：{{deleteConfirmation.row.targetDirectory}}</p><p id="center-delete-description">删除这条任务记录及未完成的临时文件，已下载完成的文件会保留；删除后不能继续该任务。</p><div class="delete-actions"><button type="button" class="btn" autofocus @click="cancelDelete">取消</button><button type="button" class="btn danger" :disabled="!!busy||pausePending||!ready()" @click="confirmDelete">确认删除</button></div></template></dialog>
+    <dialog ref="deleteDialog" class="app-dialog center-delete-dialog" aria-labelledby="center-delete-title" aria-describedby="center-delete-description" @cancel.prevent="cancelDelete"><template v-if="deleteConfirmation"><h2 id="center-delete-title">删除任务</h2><strong>{{deleteConfirmation.row.title||'未命名任务'}}</strong><p v-if="deleteConfirmation.row.targetDirectory" class="delete-directory">保存目录：{{deleteConfirmation.row.targetDirectory}}</p><p id="center-delete-description">删除这条任务记录及未完成的临时文件，已下载完成的文件会保留；删除后不能继续该任务。</p><div class="delete-actions"><button type="button" class="btn" autofocus @click="cancelDelete">取消</button><button type="button" class="btn danger" :disabled="!!busy||pausePending||!ready()" @click="confirmDelete">确认删除</button></div></template></dialog>
   </section>
 </template>
 <style scoped>
-.transfer-tasks{--ink:#203447;--muted:#66788a;--blue:#2b83c5;color:var(--ink);font-size:14px;min-width:0}.center-counts{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-bottom:24px}.count-card{display:flex;align-items:center;gap:14px;text-align:left;padding:18px 20px;border:1px solid #dce5ec;border-radius:12px;background:#fff;color:var(--muted);min-height:76px}.count-card strong{font-size:25px;color:var(--ink);font-weight:600}.count-card.selected{border-color:var(--blue);box-shadow:0 0 0 1px var(--blue)}.count-card.attention strong{color:#ad6b20}.count-card.completed strong{color:#357b61}.center-toolbar,.center-tools,.center-tabs,.receipt-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.center-toolbar{justify-content:space-between;margin-bottom:16px}.center-tabs{gap:2px;border-bottom:1px solid #dce5ec}.center-tabs button{background:none;border:0;border-bottom:2px solid transparent;padding:10px 17px;color:var(--muted);font:inherit;min-height:40px}.center-tabs button.selected{color:var(--blue);border-bottom-color:var(--blue);font-weight:600}.center-tools label{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12px}.center-tools select{min-height:36px;border:1px solid #d2dfe8;border-radius:7px;padding:4px 9px;background:#fff;color:var(--ink);font-size:14px}.transfer-tasks .btn{min-height:34px;font-size:12px;padding:6px 12px;border-radius:7px}.center-table-wrap{overflow:auto;border:1px solid #dce5ec;border-radius:12px;background:#fff}.center-table{border-collapse:collapse;width:100%;table-layout:fixed}.center-table th{text-align:left;color:var(--muted);font-size:12px;font-weight:500;background:#f7f9fb;padding:13px 18px}.center-table th:first-child{width:30%}.center-table th:nth-child(2){width:20%}.center-table th:nth-child(3){width:28%}.center-table tbody tr{height:96px}.center-table td{padding:12px 16px;border-top:1px solid #e5ecf2;vertical-align:middle;overflow-wrap:anywhere}.center-table td strong{display:block;font-size:14px;font-weight:550;margin-top:4px}.center-table td small{display:block;font-size:12px;color:var(--muted);line-height:1.5;margin-top:4px}.task-name>small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.task-title-line{display:flex;align-items:center;gap:8px;min-width:0}.task-title-line strong{min-width:0;margin:0!important;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.kind-badge{flex-shrink:0;display:inline-block;font-size:12px;line-height:20px;color:var(--blue)}.center-state{font-size:12px;display:inline-block;border-radius:5px;padding:4px 8px;background:#eef2f6;color:var(--muted)}.center-state.active{background:#eaf4fc;color:#2679b9}.center-state.attention{background:#fff3df;color:#99621e}.center-state.completed{background:#edf7f1;color:#357b61}.center-table td .row-error{color:#9d651f;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}.progress-track{height:4px;border-radius:4px;background:#e9eff5;overflow:hidden;margin:7px 0 6px}.progress-track>span{display:block;height:100%;background:var(--blue);border-radius:4px;transition:width .2s}.progress-summary{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;line-height:20px}.progress-summary strong{margin:0!important;line-height:20px}.progress-summary>span{font-size:12px;color:var(--muted)}.center-table td .progress-facts{display:flex;align-items:baseline;gap:2px 10px;flex-wrap:wrap;margin-top:0;line-height:18px}.progress-facts>span{white-space:nowrap}.task-actions .btn{margin:0 6px 6px 0}.detail-button{color:var(--blue)!important}.center-table tr.expanded{background:#f7fbfe}.center-detail-panel{position:fixed;z-index:40;right:24px;top:88px;width:min(880px,calc(100vw - 48px));max-height:calc(100vh - 112px);overflow:auto;padding:20px;background:#f8fafc;border:1px solid #cbdce8;border-radius:12px;box-shadow:0 12px 48px #20344733}.detail-heading{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:18px}.detail-heading h3{font-size:16px;margin:0}.center-footer{display:flex;justify-content:space-between;align-items:center;gap:14px;margin-top:16px;font-size:12px;color:var(--muted)}.center-footer>div{display:flex;align-items:center;gap:12px}.center-note{font-size:12px;line-height:1.8;color:var(--muted);margin-top:14px}.center-empty{text-align:center;padding:45px!important;color:var(--muted)}.center-receipt{border:1px solid #d4e3ef;background:#f3f8fc;border-radius:12px;padding:16px 18px;margin-bottom:18px;font-size:12px;line-height:1.8;overflow-wrap:anywhere}.center-receipt p{margin:7px 0;color:var(--muted)}.center-receipt strong{font-size:14px}.scan-detail{font-size:14px;line-height:1.8}.scan-detail p{color:var(--muted)}.center-detail-panel :deep(.compact-record){border-radius:12px}.center-detail-panel :deep(.record-meta),.center-detail-panel :deep(.record-state),.center-detail-panel :deep(.record-hint),.center-detail-panel :deep(small),.center-detail-panel :deep(code){font-size:12px}.center-detail-panel :deep(.record-body){font-size:14px}.center-detail-panel :deep(.record-title){font-size:14px}.center-detail-panel :deep(.btn){min-height:34px;font-size:12px}.center-detail-panel :deep(p){font-size:14px;line-height:1.8}.center-detail-panel :deep(h2){font-size:16px}@media(max-width:900px){.center-counts{gap:8px}.count-card{padding:14px 12px;gap:8px}.center-table{min-width:800px}.center-toolbar{align-items:flex-start}}@media(max-width:540px){.center-counts{grid-template-columns:repeat(2,minmax(0,1fr))}.count-card{min-height:65px}.center-tools{justify-content:flex-start}.center-footer{align-items:flex-start;flex-direction:column}.center-tabs button{padding:10px 14px}}
-.scan-identity{margin-top:14px;padding-top:12px;border-top:1px solid #dce5ed;font-size:12px;color:var(--muted)}.scan-identity>summary{cursor:pointer;line-height:1.8}.scan-identity p{margin-top:8px;font-size:12px;overflow-wrap:anywhere}.scan-identity code{font-size:12px}.count-card.completed strong{color:#536f87}
-.scan-snapshot{margin:14px 0;padding:14px;border:1px solid #dce5ed;border-radius:8px;background:#fff}.scan-snapshot dl{display:grid;grid-template-columns:130px minmax(0,1fr);gap:8px 12px;margin:0 0 12px;font-size:13px;line-height:1.8}.scan-snapshot dt{color:var(--muted)}.scan-snapshot dd{margin:0;overflow-wrap:anywhere}.scan-snapshot code{font-size:12px}.scan-snapshot .scan-read-note{font-size:12px;margin-top:10px}.scan-snapshot .scan-read-error{color:#986920;margin-bottom:10px;overflow-wrap:anywhere}
-@media(max-width:540px){.scan-snapshot dl{grid-template-columns:105px minmax(0,1fr)}}
-.center-delete-dialog{width:min(520px,calc(100vw - 32px));border:1px solid #dce5ed;border-radius:10px;padding:24px;color:var(--ink);background:#fff;box-shadow:0 16px 60px #17334b33}.center-delete-dialog::backdrop{background:#17334b55}.center-delete-dialog h2{font-size:19px;margin:0 0 16px}.center-delete-dialog strong,.delete-directory{overflow-wrap:anywhere}.center-delete-dialog p{font-size:14px;line-height:1.9}.delete-directory{color:var(--muted);font-size:12px!important}.delete-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:22px}
-.center-table td .retry-schedule{color:#486b84;white-space:normal;overflow-wrap:anywhere;line-height:1.6}.center-table td .retry-help{font-size:11px;white-space:normal;line-height:1.6}.center-table td .row-error.retry-reason{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
+.transfer-tasks { min-width: 0; }
+.center-counts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  margin-bottom: 18px;
+}
+.count-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 12px;
+  min-height: 66px;
+  padding: 12px 16px;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  transition: background-color var(--motion-fast);
+}
+.count-card:first-child { border-radius: var(--radius) 0 0 var(--radius); }
+.count-card:last-child { border-radius: 0 var(--radius) var(--radius) 0; }
+.count-card + .count-card { border-left: 1px solid var(--line); }
+.count-card strong { color: var(--ink); font-size: 25px; font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1; }
+.count-card.attention strong { color: var(--warning); }
+.count-card.selected { background: var(--accent-wash); color: var(--accent-hover); }
+.count-card:hover { background: var(--surface-subtle); }
+.count-card.selected::after { content: ""; position: absolute; inset: auto 14px 0; height: 2px; background: var(--accent); border-radius: 2px; }
+.center-toolbar, .center-tools, .receipt-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.center-toolbar { justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+.center-overview { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-4); margin-bottom: var(--space-4); }
+.center-overview .center-counts { flex: 1 1 540px; min-width: 0; margin: 0; }
+.center-pause { margin-inline-start: auto; color: var(--muted); }
+.center-pause-scope { margin: 12px 0 18px; padding-inline-start: 20px; color: var(--muted); }
+.center-table-wrap { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow); overflow: hidden; }
+.center-table { table-layout: fixed; }
+.center-table th:first-child { width: 28%; }
+.center-table th:nth-child(2) { width: 22%; }
+.center-table th:nth-child(3) { width: 27%; }
+.center-table td { vertical-align: middle; }
+.center-table tr.expanded { background: var(--accent-wash); }
+.center-table td small { display: block; margin-top: 4px; color: var(--muted); font-size: var(--text-xs); line-height: 1.5; }
+.task-name > small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-title-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.task-title-line strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
+.kind-badge { display: inline-flex; align-items: center; flex: none; gap: 4px; font-size: var(--text-xs); color: var(--accent); }
+.kind-badge .icon { width: 15px; height: 15px; }
+.center-state { display: inline-block; border-radius: var(--control-radius); padding: 3px 8px; background: var(--surface-subtle); color: var(--muted); font-size: var(--text-xs); font-weight: 650; }
+.center-state.active { background: var(--accent-wash); color: var(--accent-hover); }
+.center-state.attention { background: var(--warning-wash); color: var(--warning); }
+.center-state.completed { background: var(--success-wash); color: var(--success); }
+.center-table td .row-error { color: var(--warning); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.center-table td .retry-reason { white-space: normal; overflow-wrap: anywhere; }
+.progress-track { height: 5px; border-radius: var(--control-radius); background: var(--surface-pressed); overflow: hidden; margin: 6px 0; }
+.progress-track > span { display: block; height: 100%; border-radius: var(--control-radius); background: var(--accent); transition: width var(--motion-standard); }
+.progress-summary { display: flex; align-items: baseline; gap: 3px 8px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+.progress-summary > span { font-size: var(--text-xs); color: var(--muted); }
+.center-table td .progress-facts { display: flex; align-items: baseline; gap: 2px 8px; flex-wrap: wrap; margin-top: 0; font-variant-numeric: tabular-nums; }
+.task-actions .btn { min-height: var(--control-height); padding-inline: 9px; margin: 2px 4px 2px 0; }
+.detail-button { color: var(--accent); }
+.center-detail-panel {
+  position: fixed;
+  z-index: 30;
+  top: 16px;
+  right: 16px;
+  width: min(860px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px - var(--dock-height, 0px));
+  padding: 16px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--canvas);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--dialog-shadow);
+}
+.detail-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
+.detail-heading h3 { margin: 0; font-size: 16px; }
+.center-footer, .center-footer > div { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; color: var(--muted); font-size: var(--text-sm); }
+.center-footer { margin-top: 14px; }
+.center-note { margin-top: 12px; font-size: var(--text-sm); color: var(--muted); }
+.center-empty { padding: 42px 10px; text-align: center; color: var(--muted); }
+.center-placeholder { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.center-receipt, .scan-snapshot { padding: 14px; margin: 12px 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); overflow-wrap: anywhere; }
+.center-receipt p, .scan-detail p { margin: 6px 0; color: var(--muted); }
+.scan-snapshot dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 12px; margin: 0 0 12px; font-size: var(--text-sm); }
+.scan-snapshot dt { color: var(--muted); }
+.scan-snapshot dd { margin: 0; overflow-wrap: anywhere; }
+.scan-identity { margin-top: 12px; color: var(--muted); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.center-delete-dialog {
+  width: min(520px, calc(100vw - 24px));
+  padding: 22px;
+  overflow-wrap: anywhere;
+}
+.center-delete-dialog h2 { margin: 0 0 14px; font-size: 19px; }
+.center-delete-dialog p { margin-top: 6px; }
+.delete-directory { color: var(--muted); font-size: var(--text-xs); }
+.delete-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+@media (max-width: 1060px) {
+  .count-card { gap: 8px; padding-inline: 10px; }
+  .task-title-line { flex-wrap: wrap; gap: 3px 6px; }
+}
+@media (max-width: 860px) {
+  .center-table, .center-table tbody { display: block; }
+  .center-table thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .center-table tbody tr { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); padding: 12px; border-bottom: 1px solid var(--line); }
+  .center-table tbody tr:last-child { border-bottom: 0; }
+  .center-table td { border: 0; padding: 5px; }
+  .center-table td:is(.task-name, .task-actions, .center-empty) { grid-column: 1 / -1; }
+  .task-title-line { flex-wrap: nowrap; gap: 8px; }
+  .center-table td.center-empty { padding: 28px 5px; }
+}
+@media (max-width: 560px) {
+  .center-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .count-card:first-child { border-radius: var(--radius) 0 0 0; }
+  .count-card:last-child { border-radius: 0 0 var(--radius) 0; }
+  .count-card:nth-child(odd) { border-left: 0; }
+  .count-card:nth-child(n + 3) { border-top: 1px solid var(--line); }
+  .count-card { min-height: 52px; }
+  .count-card strong { font-size: 22px; }
+}
 </style>

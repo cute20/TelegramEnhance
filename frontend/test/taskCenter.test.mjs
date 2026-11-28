@@ -34,6 +34,21 @@ const text=node=>typeof node==='string'?node:Array.isArray(node)?node.map(text).
 const scan=(category='channel-scan',state='RUNNING',actions=['pause'])=>row({kind:'scan',category,state,actions,statusGroup:state==='COMPLETED'?'completed':['EXPIRED','NEEDS_REVIEW'].includes(state)?'attention':state==='PAUSED'||state==='WAITING_STEP'?'waiting':'active',detailId:SECOND,totalFiles:0,resolvedFiles:7,totalBytes:0,transferredBytes:0,writtenBytes:0,phase:category==='import'?'IMPORTING':category==='preparation'?'PREPARING':'SCANNING'})
 const scanDetail=(value=scan(),overrides={})=>({id:value.id,sourceId:'original-run-or-scan',category:value.category,title:value.title,subtitle:value.subtitle,state:value.state,createdAt:1,updatedAt:2,total:value.totalFiles,processed:value.resolvedFiles,bytes:0,phase:value.phase,detailId:value.detailId,directory:value.targetDirectory,error:null,revision:9,actions:value.actions,current:true,...overrides})
 const listing='/transfers/center?kind=all&status=all&limit=20&offset=0'
+test('opening and cancelling an account pause only reads the global scope', async t => {
+  const f = mount(t, [{ path: listing, value: page([]) }])
+  await flush()
+  const dialog = vue.reactive({ open: false, showModal() { this.open = true }, close() { this.open = false } })
+  f.state.pauseDialog.value = dialog
+  const scope = { uploads: 2, downloads: 0, uploadRules: 1, downloadRules: 3, scans: 0 }
+  f.expect('/transfers/center/pause-all/scope', scope)
+  await f.state.openPauseConfirmation()
+  assert.equal(dialog.open, true)
+  assert.deepEqual(f.state.pauseScope.value, scope)
+  f.state.cancelPauseConfirmation()
+  f.state.confirmPause()
+  assert.equal(dialog.open, false)
+  assert.equal(f.calls.filter(call => call.options.method === 'POST').length, 0)
+})
 test('task center validators reject impossible progress and keep unknown scan totals honest',()=>{
   assert.equal(center.validCenterPage(page()),true);assert.equal(center.validCenterPage(page([row({transferredBytes:101})])),false);assert.equal(center.validCenterPage(page([row(),row()])),false)
   assert.equal(center.validCenterPage(page([row({state:'COMPLETED',resolvedFiles:0})])),false)
@@ -119,7 +134,7 @@ test('ended counts include cancellation without labelling cancelled rows as succ
   const states=nodes(tree).filter(node=>String(node.props?.class??'').includes('center-state'))
   assert.deepEqual(states.map(text),['已完成','已取消']);assert.ok(states[1].props.class.includes('cancelled'));assert.equal(states[1].props.class.includes('completed'),false)
   f.expect('/transfers/center?kind=all&status=completed&limit=20&offset=0',page([completed,cancelled]));f.state.filter('completed');await flush()
-  tree=f.render();assert.equal(text(nodes(tree).find(node=>node.type==='option'&&node.props?.value==='completed')),'已结束')
+  tree=f.render();assert.equal(nodes(tree).find(node=>node.type==='button'&&text(node).includes('已结束')).props['aria-pressed'],true)
 })
 
 test('scan history details GET only on explicit open or refresh and show source identity, revision and read-only ownership',async t=>{
@@ -163,7 +178,7 @@ test('the delete button opens a reviewable native confirmation and cancelling pe
   const value=pausedDownload(),f=mount(t,[{path:listing,value:page([value])}]);await flush();const shown=attachDeleteDialog(f)
   const button=nodes(f.render()).find(node=>node.type==='button'&&text(node)==='删除');assert.ok(button);await button.props.onClick()
   assert.equal(shown(),1);assert.equal(f.calls.length,1)
-  const dialog=nodes(f.render()).find(node=>node.type==='dialog');assert.equal(dialog.props['aria-labelledby'],'center-delete-title')
+  const dialog=nodes(f.render()).find(node=>node.type==='dialog'&&node.props['aria-labelledby']==='center-delete-title');assert.ok(dialog)
   assert.match(text(dialog),/Synthetic.*删除这条任务记录及未完成的临时文件，已下载完成的文件会保留；删除后不能继续该任务/s)
   nodes(dialog).find(node=>node.type==='button'&&text(node)==='取消').props.onClick();await f.state.confirmDelete()
   assert.equal(f.state.deleteConfirmation.value,null);assert.equal(f.calls.length,1);assert.equal(f.state.page.value.items.length,1)
@@ -171,7 +186,7 @@ test('the delete button opens a reviewable native confirmation and cancelling pe
 
 test('confirming deletion sends one identity-bound action then refreshes counts and closes the deleted task detail',async t=>{
   const value=pausedDownload(),f=mount(t,[{path:listing,value:page([value])}]);await flush();attachDeleteDialog(f);f.state.showDetail(value);assert.equal(f.state.cachedDetails.value.length,1)
-  await f.state.action(value,'delete');const dialog=nodes(f.render()).find(node=>node.type==='dialog')
+  await f.state.action(value,'delete');const dialog=nodes(f.render()).find(node=>node.type==='dialog'&&node.props['aria-labelledby']==='center-delete-title')
   f.expect('/transfers/center/action',deleteReceipt(),'POST');f.expect(listing,page([],{counts:{active:0,attention:0,waiting:0,completed:4}}))
   const confirm=nodes(dialog).find(node=>node.type==='button'&&text(node)==='确认删除');await confirm.props.onClick();await f.state.confirmDelete();await flush()
   assert.deepEqual(f.calls.find(call=>call.options.method==='POST').options.body,{category:'download',id:ID,action:'delete'})

@@ -1,7 +1,6 @@
 package io.github.telegramenhance.api;
 
 import io.github.telegramenhance.config.AppPaths;
-import io.github.telegramenhance.desktop.WorkbenchTray;
 import io.github.telegramenhance.storage.Database;
 import io.github.telegramenhance.storage.SettingsService;
 import io.github.telegramenhance.storage.TransferPreferences;
@@ -12,6 +11,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.context.request.async.DeferredResult;
 
 @RestController @RequestMapping("/api")
 public class WorkbenchController {
@@ -21,23 +21,29 @@ public class WorkbenchController {
     private final AppPaths paths;
     private final ConfigurableApplicationContext context;
     private final TransferPreferences preferences;
-    private final WorkbenchTray tray;
     private final AtomicBoolean exitRequested = new AtomicBoolean();
     public WorkbenchController(SettingsService settings, TelegramService telegram, Database database, AppPaths paths, ConfigurableApplicationContext context) {
         this(settings, telegram, database, paths, context, null);
     }
-    public WorkbenchController(SettingsService settings, TelegramService telegram, Database database, AppPaths paths, ConfigurableApplicationContext context, TransferPreferences preferences) {
-        this(settings, telegram, database, paths, context, preferences, null);
-    }
     @org.springframework.beans.factory.annotation.Autowired
-    public WorkbenchController(SettingsService settings, TelegramService telegram, Database database, AppPaths paths, ConfigurableApplicationContext context, TransferPreferences preferences, WorkbenchTray tray) {
-        this.settings = settings; this.telegram = telegram; this.database = database; this.paths = paths; this.context = context; this.preferences = preferences; this.tray = tray;
+    public WorkbenchController(SettingsService settings, TelegramService telegram, Database database, AppPaths paths, ConfigurableApplicationContext context, TransferPreferences preferences) {
+        this.settings = settings; this.telegram = telegram; this.database = database; this.paths = paths; this.context = context; this.preferences = preferences;
     }
     @GetMapping("/bootstrap") public Map<String, Object> bootstrap() { return Map.of("stage", "M5", "settings", settings.view(), "telegram", telegram.status(), "diagnostics", diagnostics(), "transferPreferences", preferences == null ? new TransferPreferences.View("",1) : preferences.view()); }
     @GetMapping("/settings") public SettingsService.SettingsView settings() { return settings.view(); }
-    @PutMapping("/settings") public SettingsService.SettingsView save(@RequestBody SettingsService.SettingsUpdate update) {
-        if (telegram.isActive()) throw new IllegalArgumentException("请先断开 Telegram，再修改连接设置");
-        return settings.save(update);
+    @PutMapping("/settings") public DeferredResult<SettingsService.SettingsView> save(@RequestBody SettingsService.SettingsUpdate update) {
+        var response=new DeferredResult<SettingsService.SettingsView>(60_000L);
+        var active=new java.util.concurrent.atomic.AtomicBoolean(true);
+        response.onTimeout(()->{
+            active.set(false);
+            response.setErrorResult(ResponseEntity.status(503).body(Map.of("message","保存等待已超时，请刷新配置核对结果后重试")));
+        });
+        response.onError(failure->active.set(false));
+        response.onCompletion(()->active.set(false));
+        telegram.saveSettings(update,active::get).whenComplete((saved,failure)->{
+            if(failure==null)response.setResult(saved);else response.setErrorResult(failure);
+        });
+        return response;
     }
     @GetMapping("/telegram") public TelegramService.Status status() { return telegram.status(); }
     @PostMapping("/telegram/connect") public CompletableFuture<TelegramService.Status> connect() { return telegram.connect(); }
@@ -52,8 +58,8 @@ public class WorkbenchController {
                 "architecture", System.getProperty("os.arch"), "dataDirectory", paths.root().toString(), "database", database.diagnostics(), "dpapi", "Windows CurrentUser（API Hash、代理密码、TDLib 密钥）");
     }
     @PostMapping("/app/exit") public Map<String, String> exit() {
-        if (tray != null) tray.requestExit();
-        else if (exitRequested.compareAndSet(false, true)) Thread.ofPlatform().name("workbench-exit").start(() -> {
+        if (exitRequested.compareAndSet(false, true)) Thread.ofPlatform().name("workbench-exit").daemon(false).start(() -> {
+            // Let the acknowledgement flush before stopping the server.
             try { Thread.sleep(500); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
             context.close();
         });

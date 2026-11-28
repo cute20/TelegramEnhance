@@ -6,6 +6,7 @@ import static org.mockito.Mockito.*;
 
 import io.github.telegramenhance.config.AppPaths;
 import io.github.telegramenhance.library.ChannelImportModels.*;
+import io.github.telegramenhance.library.ChannelHistoryModels.HistoryPage;
 import io.github.telegramenhance.library.ResourceModels.*;
 import io.github.telegramenhance.storage.Database;
 import io.github.telegramenhance.telegram.ChannelReader;
@@ -72,7 +73,7 @@ class ChannelImportServiceTest {
         try (Fixture f = new Fixture()) {
             when(f.repository.containsPost(anyString(), anyString())).thenAnswer(call -> { f.generation.incrementAndGet(); return false; });
             assertThrows(ExecutionException.class, () -> await(f.service.importPost("-1001", "100")));
-            verify(f.repository, never()).savePost(any());
+            verify(f.repository, never()).addPost(any());
         }
     }
 
@@ -92,7 +93,7 @@ class ChannelImportServiceTest {
                 f.generation.incrementAndGet(); return detail(post("account", "-1001"));
             });
             assertThrows(ExecutionException.class, () -> await(f.service.importPost("-1001", "100")));
-            verify(f.repository).savePost(any());
+            verify(f.repository).addPost(any());
         }
     }
 
@@ -144,7 +145,7 @@ class ChannelImportServiceTest {
             var broken = new IllegalStateException("Synthetic storage failure");
             when(f.repository.containsPost(anyString(), anyString())).thenThrow(broken);
             assertSame(broken, assertThrows(ExecutionException.class, () -> await(f.service.importPost("-1001", "100"))).getCause());
-            verify(f.repository, never()).savePost(any());
+            verify(f.repository, never()).addPost(any());
         }
     }
 
@@ -160,6 +161,8 @@ class ChannelImportServiceTest {
                 var media = new Media("account:-2001:601:0", message, "COMMENT", "VIDEO", "synthetic.mp4", 100, "caption");
                 repository.savePage(new Page(first.key(), List.of(media), List.of(message), 1, "601", true, "COMPLETE", List.of()));
                 var before = repository.detail(first.key(), 10, 0);
+                repository.hidePost("account", first.key());
+                assertTrue(repository.posts("account", 10, 0).isEmpty());
                 var result = await(f.service.importPost("-1001", "101"));
                 var after = repository.detail(first.key(), 10, 0);
                 assertFalse(result.created()); assertEquals(first.key(), result.post().key());
@@ -170,6 +173,39 @@ class ChannelImportServiceTest {
                 assertEquals(1, repository.posts("account", 10, 0).size());
                 assertTrue(repository.containsPost("account", first.key())); assertFalse(repository.containsPost("other", first.key()));
                 assertFalse(repository.containsPost("account", "not-present"));
+            }
+        }
+    }
+
+    @Test void historyOmitsIndexedSinglesAndAlbumsWhileKeepingTheNativeCursor() throws Exception {
+        try (Database database = new Database(new AppPaths(directory))) {
+            var repository = new ResourceRepository(database);
+            try (Fixture f = new Fixture(repository)) {
+                String channelId = "-1001";
+                var channel = new ManagedChannel(channelId, "Synthetic");
+                var importedSingle = new Candidate("150", null, "Already indexed");
+                var importedAlbum = new Candidate("101", "42", "Another member of the indexed album");
+                var pending = new Candidate("99", null, "Pending");
+                var warnings = List.of("Synthetic warning");
+                repository.savePost(post("account", channelId, "150"));
+                var album = albumPost("100", "Indexed album");
+                repository.savePost(album);
+                when(f.channels.historyPage(channelId, null)).thenReturn(new HistoryPage(channel,
+                        List.of(importedSingle, importedAlbum), "CHANNEL_PAGE", 10, "opaque", false, true, warnings));
+                when(f.channels.historyPage(channelId, "opaque")).thenReturn(new HistoryPage(channel,
+                        List.of(pending), "CHANNEL_PAGE", 10, null, true, false, List.of()));
+
+                var skippedPage = await(f.service.historyPage(channelId, null));
+                assertEquals(List.of(), skippedPage.items());
+                assertTrue(skippedPage.hasMore());
+                assertEquals("opaque", skippedPage.nextCursor());
+                assertEquals(warnings, skippedPage.warnings());
+                assertEquals(List.of(pending), await(f.service.historyPage(channelId, "opaque")).items());
+
+                repository.hidePost("account", album.key());
+                assertEquals(List.of(importedAlbum), await(f.service.historyPage(channelId, null)).items());
+                f.account.set("another-account");
+                assertEquals(List.of(importedSingle, importedAlbum), await(f.service.historyPage(channelId, null)).items());
             }
         }
     }
@@ -199,8 +235,11 @@ class ChannelImportServiceTest {
     private static Preview preview() { return new Preview(new ManagedChannel("-1001", "Synthetic"), List.of(new Candidate("100", "0", "Synthetic")), "RECENT_ONLY", 30, List.of()); }
     private static Detail detail(Post post) { return new Detail(post, List.of(), null, false, "PARTIAL", List.of()); }
     private static Post post(String account, String channel) {
-        return new Post(account + ":" + channel + ":100", account, channel, "Synthetic", "100", "title", "body", "0",
-            List.of(new MessageRef(channel, "100", "")), List.of(), "-2001", "500", List.of(new MessageRef("-2001", "500", "")),
+        return post(account, channel, "100");
+    }
+    private static Post post(String account, String channel, String messageId) {
+        return new Post(account + ":" + channel + ":" + messageId, account, channel, "Synthetic", messageId, "title", "body", "0",
+            List.of(new MessageRef(channel, messageId, "")), List.of(), "-2001", "500", List.of(new MessageRef("-2001", "500", "")),
             true, "PARTIAL", List.of(), new AlbumEvidence(true, "SINGLE_MESSAGE", null, null), "COMPLETE");
     }
     private static Post albumPost(String canonical, String title) {

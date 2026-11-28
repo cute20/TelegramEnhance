@@ -20,7 +20,7 @@ import org.springframework.stereotype.Component;
 /** One process owns one connection. Callbacks must contain only short local SQL work. */
 @Component
 public final class Database implements AutoCloseable {
-    public static final int SCHEMA_VERSION = 19;
+    public static final int SCHEMA_VERSION = 22;
     private static final int BUSY_TIMEOUT_MS = 5_000;
     private final Path databasePath;
     private final Connection connection;
@@ -53,7 +53,7 @@ public final class Database implements AutoCloseable {
             }
             try (Statement statement = connection.createStatement();
                  ResultSet ignored = statement.executeQuery("""
-                     SELECT p.post_json, s.next_cursor, s.coverage, m.media_json, r.message_id, r.observation_json
+                     SELECT p.post_json, p.hidden, s.next_cursor, s.coverage, m.media_json, r.message_id, r.observation_json
                      FROM resource_posts p LEFT JOIN resource_scan_state s ON s.post_key=p.post_key
                      LEFT JOIN resource_comment_media m ON m.post_key=p.post_key
                      LEFT JOIN resource_comment_messages r ON r.post_key=p.post_key LIMIT 0
@@ -62,7 +62,7 @@ public final class Database implements AutoCloseable {
             }
             try (Statement statement = connection.createStatement();
                  ResultSet ignored = statement.executeQuery("""
-                     SELECT s.normalized_text, t.normalized_tag FROM resource_post_search s
+                     SELECT s.normalized_text, s.normalized_title, t.normalized_tag FROM resource_post_search s
                      LEFT JOIN resource_post_tags t ON t.post_key=s.post_key LIMIT 0
                      """)) {
                 // The claimed schema version alone does not prove that projections exist.
@@ -531,10 +531,44 @@ public final class Database implements AutoCloseable {
                         """);
                     statement.execute("CREATE INDEX IF NOT EXISTS download_task_retries_due ON download_task_retries(account_id,next_attempt_at,task_id)");
                 }
+                if(oldVersion<20){
+                    statement.execute("""
+                        CREATE TABLE IF NOT EXISTS bot_download_recovery(
+                            task_id TEXT PRIMARY KEY NOT NULL REFERENCES download_tasks(task_id),
+                            account_id TEXT NOT NULL,request_cipher TEXT NOT NULL,
+                            phase TEXT NOT NULL DEFAULT 'IDLE' CHECK(phase IN('IDLE','REQUESTED','COLLECTING')),
+                            floor_id TEXT NOT NULL DEFAULT '0',request_id TEXT,preview_id TEXT,pending_signature TEXT)
+                        """);
+                    statement.execute("""
+                        CREATE TABLE IF NOT EXISTS bot_download_sources(
+                            task_id TEXT NOT NULL REFERENCES download_tasks(task_id),account_id TEXT NOT NULL,
+                            unique_id TEXT NOT NULL,size INTEGER NOT NULL,post_json TEXT NOT NULL,file_json TEXT NOT NULL,request_id TEXT,
+                            PRIMARY KEY(task_id,unique_id,size))
+                        """);
+                }
+                if (oldVersion < 21) addLibraryVisibilityColumn(sql);
+                if (oldVersion < 22) {
+                    try (var columns = statement.executeQuery("SELECT 1 FROM pragma_table_info('resource_post_search') WHERE name='normalized_title'")) {
+                        if (!columns.next()) {
+                            try (var alter = sql.createStatement()) {
+                                alter.execute("ALTER TABLE resource_post_search ADD COLUMN normalized_title TEXT");
+                            }
+                        }
+                    }
+                }
                 statement.execute("PRAGMA user_version=" + SCHEMA_VERSION);
             }
             return null;
         });
+    }
+
+    private static void addLibraryVisibilityColumn(Connection sql) throws SQLException {
+        try (var statement = sql.createStatement()) {
+            try (var rows = statement.executeQuery("SELECT 1 FROM pragma_table_info('resource_posts') WHERE name='hidden'")) {
+                if (rows.next()) return;
+            }
+            statement.execute("ALTER TABLE resource_posts ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0 CHECK(hidden IN (0,1))");
+        }
     }
 
     private static void addContentSkipColumn(Connection sql) throws SQLException {

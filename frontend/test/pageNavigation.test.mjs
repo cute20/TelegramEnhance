@@ -65,6 +65,58 @@ function nodes(node) {
 }
 const component = (tree, name) => nodes(tree).find(node => node.type?.__name === name)
 
+test('the project actions are inside the sidebar and the main area keeps an accessible title', t => {
+  const f = mount(t)
+  const tree = f.render()
+  const all = nodes(tree)
+  const rail = all.find(node => node.type === 'aside' && node.props?.id === 'workspace-rail')
+  assert.ok(rail)
+  const actions = nodes(rail).filter(node => node.type === 'button' &&
+    ['新建传输', '关闭项目'].includes(node.props?.['aria-label']))
+  assert.deepEqual(actions.map(node => node.props['aria-label']), ['新建传输', '关闭项目'])
+  assert.equal(all.some(node => node.type === 'header' && node.props?.class === 'topbar'), false)
+  const main = all.find(node => node.type === 'main')
+  const title = nodes(main).find(node => node.type === 'h1')
+  assert.equal(main.props['aria-labelledby'], title.props.id)
+  assert.equal(title.props.class, 'visually-hidden')
+  actions[0].props.onClick()
+  assert.ok(component(f.render(), 'TransferComposer'))
+  assert.deepEqual(f.calls, [])
+})
+
+test('saving a connected proxy applies it without disconnecting or restarting tasks',async t=>{
+  const f=mount(t);f.state.form.host='new-proxy.example'
+  f.expect('/settings',settings({proxy:{...settings().proxy,host:'new-proxy.example'}}),'PUT')
+  await f.state.save()
+  assert.deepEqual(f.calls.map(call=>[call.path,call.options.method]),[['/settings','PUT']])
+  assert.equal(f.state.telegram.value.authState,'READY')
+  assert.equal(f.state.savedSettings.value.proxy.host,'new-proxy.example')
+  assert.doesNotMatch(f.state.notice.value,/请断开|重新登录/)
+  assert.match(f.state.notice.value,/应用/)
+})
+
+test('a rejected proxy save keeps the saved configuration and preserves the edited draft',async t=>{
+  const f=mount(t);f.state.form.host='unreachable-proxy.example'
+  f.expect('/settings',new Error('新代理检查失败，设置未保存'),'PUT')
+  await f.state.save()
+  assert.equal(f.state.savedSettings.value.proxy.host,'127.0.0.1')
+  assert.equal(f.state.form.host,'unreachable-proxy.example')
+  assert.equal(f.state.telegram.value.authState,'READY')
+  assert.match(f.state.error.value,/设置未保存/)
+  assert.deepEqual(f.calls.map(call=>call.path),['/settings'])
+})
+
+test('active credentials are locked while proxy fields remain editable and credential drafts never post',async t=>{
+  const f=mount(t);f.state.page.value='settings'
+  let tree=nodes(f.render())
+  assert.equal(tree.find(node=>node.props?.id==='api-id').props.disabled,true)
+  assert.equal(tree.find(node=>node.props?.id==='api-hash').props.disabled,true)
+  assert.notEqual(tree.find(node=>node.props?.id==='proxy-host').props.disabled,true)
+  f.state.form.apiId='2002';await f.state.save();assert.match(f.state.error.value,/API.*断开/);assert.equal(f.calls.length,0)
+  f.state.telegram.value={...f.state.telegram.value,authState:'CLOSED'};tree=nodes(f.render())
+  assert.equal(tree.find(node=>node.props?.id==='api-id').props.disabled,false)
+})
+
 test('system proxy saves without manual host and hides manual proxy fields', t => {
   const f = mount(t)
   f.state.page.value = 'settings'
@@ -118,10 +170,10 @@ test('initialization errors retain the disconnect control and allow settings and
     nativeLoaded: true, nativeVersion: 'synthetic', error: 'Initialization failed' }
   const text = node => typeof node === 'string' ? node : Array.isArray(node) ? node.map(text).join('')
     : node && typeof node === 'object' ? text(node.children) : ''
-  const actions = nodes(f.render()).find(node => node.props?.class === 'session-actions')
+  const actions = nodes(f.render()).find(node => String(node.props?.class).split(' ').includes('session-actions'))
   const buttons = nodes(actions).filter(node => node.type === 'button')
   assert.equal(f.state.activeSession.value, true)
-  assert.ok(buttons.some(node => text(node).includes('断开 · 保留会话') && !node.props.disabled))
+  assert.ok(buttons.some(node => text(node).includes('断开连接') && !node.props.disabled))
   assert.equal(buttons.some(node => text(node).includes('保存并连接 Telegram')), false)
 
   const closed = { authState: 'CLOSED', connectionState: 'DISCONNECTED', userId: null,
@@ -237,14 +289,13 @@ test('settings keep their mounted preference component and drafts across navigat
   assert.equal(f.state.form.apiHash,'unsaved-private-draft');assert.equal(f.state.authValue.value,'typed-code')
 })
 
-test('settings diagnostics and onboarding are collapsed by default while credential and authorization inputs remain directly accessible',t=>{
+test('settings diagnostics are collapsed by default while credential and authorization inputs remain directly accessible',t=>{
   const f=mount(t);f.state.telegram.value={authState:'WAIT_CODE',connectionState:'READY',userId:null,nativeLoaded:true,nativeVersion:'synthetic'}
   f.state.error.value='visible service error';const tree=f.render(),details=nodes(tree).filter(node=>node.type==='details')
   const text=node=>typeof node==='string'?node:Array.isArray(node)?node.map(text).join(''):node&&typeof node==='object'?text(node.children):''
   const summaryText=node=>nodes(node).filter(child=>child.type==='summary').map(text).join('')
-  const diagnostic=details.find(node=>summaryText(node).includes('本机诊断')),help=details.find(node=>text(node).includes('首次连接帮助'))
+  const diagnostic=details.find(node=>summaryText(node).includes('运行环境'))
   assert.ok(diagnostic);assert.notEqual(diagnostic.props?.open,true)
-  assert.ok(help);assert.notEqual(help.props?.open,true)
   for(const id of ['api-id','api-hash','proxy-type','auth-value']){
     assert.ok(nodes(tree).some(node=>node.props?.id===id),id)
     assert.equal(details.some(detail=>nodes(detail).some(node=>node.props?.id===id)),false,id+' must stay outside collapsed help')

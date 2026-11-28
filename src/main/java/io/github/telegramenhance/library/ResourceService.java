@@ -24,7 +24,7 @@ public class ResourceService {
     public CompletableFuture<Detail> probe(String link) { return submit(session -> {
         Post post = reader.probe(link);
         requireAccount(post, session);
-        repository.savePost(post);
+        repository.addPost(post);
         return repository.detail(post.key(), 50, 0);
     }); }
     public CompletableFuture<Detail> refresh(String key) { return submit(session -> {

@@ -53,6 +53,40 @@ public final class ResourceRepository {
         });
     }
 
+    Set<String> visiblePostKeys(String accountId, List<String> keys) {
+        if (keys.isEmpty()) return Set.of();
+        return database.read(connection -> {
+            Set<String> visible = new HashSet<>();
+            try (var statement = connection.prepareStatement(
+                    "SELECT post_key FROM resource_posts WHERE account_id=? AND hidden=0 AND post_key IN ("
+                            + placeholders(keys.size()) + ")")) {
+                statement.setString(1, accountId);
+                for (int index = 0; index < keys.size(); index++) statement.setString(index + 2, keys.get(index));
+                try (var rows = statement.executeQuery()) {
+                    while (rows.next()) visible.add(rows.getString(1));
+                }
+            }
+            return visible;
+        });
+    }
+
+    public void hidePost(String accountId, String key) {
+        requireText(accountId, "账号标识无效"); requireText(key, "主帖标识无效");
+        database.write(connection -> {
+            if (!setHidden(connection, accountId, key, true)) throw invalid("该主帖不在当前资源库中");
+            return null;
+        });
+    }
+
+    private static boolean setHidden(Connection connection, String accountId, String key, boolean hidden) throws SQLException {
+        try (var statement = connection.prepareStatement("UPDATE resource_posts SET hidden=? WHERE account_id=? AND post_key=?")) {
+            statement.setBoolean(1, hidden);
+            statement.setString(2, accountId);
+            statement.setString(3, key);
+            return statement.executeUpdate() == 1;
+        }
+    }
+
     /** A single indexed comment-media row, scoped by account and its owning resource post. */
     public MediaPreviewSource mediaPreviewSource(String accountId, String key, String mediaKey) {
         requireText(accountId, "账号标识无效"); requireText(key, "主帖标识无效"); requireText(mediaKey, "媒体标识无效");
@@ -117,6 +151,13 @@ public final class ResourceRepository {
 
     public void savePost(Post post) {
         savePostAndThen(post, (connection, created) -> null);
+    }
+
+    public void addPost(Post post) {
+        savePostAndThen(post, (connection, created) -> {
+            setHidden(connection, post.accountId(), post.key(), false);
+            return null;
+        });
     }
 
     @FunctionalInterface
@@ -376,9 +417,9 @@ public final class ResourceRepository {
             List<Channel> channels = new ArrayList<>();
             try (PreparedStatement statement = connection.prepareStatement("""
                     SELECT p.channel_id, COUNT(*), (SELECT latest.post_json FROM resource_posts latest
-                        WHERE latest.account_id=p.account_id AND latest.channel_id=p.channel_id
+                        WHERE latest.account_id=p.account_id AND latest.channel_id=p.channel_id AND latest.hidden=0
                         ORDER BY latest.updated_at DESC, latest.post_key LIMIT 1)
-                    FROM resource_posts p WHERE p.account_id=? GROUP BY p.account_id, p.channel_id ORDER BY p.channel_id
+                    FROM resource_posts p WHERE p.account_id=? AND p.hidden=0 GROUP BY p.account_id, p.channel_id ORDER BY p.channel_id
                     """)) {
                 statement.setString(1, accountId);
                 try (ResultSet rows = statement.executeQuery()) {
@@ -411,7 +452,7 @@ public final class ResourceRepository {
         backfillSearch(accountId);
         return database.read(connection -> {
             List<String> parameters = new ArrayList<>(); parameters.add(accountId);
-            StringBuilder filter = new StringBuilder(" WHERE p.account_id=?");
+            StringBuilder filter = new StringBuilder(" WHERE p.account_id=? AND p.hidden=0");
             if (!query.channelIds().isEmpty()) {
                 filter.append(" AND p.channel_id IN (").append(placeholders(query.channelIds().size())).append(')');
                 parameters.addAll(query.channelIds());
@@ -432,8 +473,10 @@ public final class ResourceRepository {
                 parameters.add(PostSearch.normalize(tag));
             }
             for (String keyword : query.keywords()) {
-                filter.append(" AND instr(s.normalized_text,?)>0");
-                parameters.add(PostSearch.normalize(keyword));
+                filter.append(" AND (instr(s.normalized_text,?)>0 OR instr(s.normalized_title,?)>0)");
+                String normalized = PostSearch.normalize(keyword);
+                parameters.add(normalized);
+                parameters.add(normalized);
             }
             String from = " FROM resource_posts p JOIN resource_post_search s ON s.post_key=p.post_key";
             long total;
@@ -443,7 +486,7 @@ public final class ResourceRepository {
             }
             long indexedPosts, indexedChannels;
             try (PreparedStatement statement = connection.prepareStatement(
-                    "SELECT COUNT(*),COUNT(DISTINCT channel_id) FROM resource_posts WHERE account_id=?")) {
+                    "SELECT COUNT(*),COUNT(DISTINCT channel_id) FROM resource_posts WHERE account_id=? AND hidden=0")) {
                 statement.setString(1, accountId);
                 try (ResultSet rows = statement.executeQuery()) { rows.next(); indexedPosts = rows.getLong(1); indexedChannels = rows.getLong(2); }
             }
@@ -551,7 +594,9 @@ public final class ResourceRepository {
                 List<Post> posts = new ArrayList<>();
                 try (PreparedStatement statement = connection.prepareStatement("""
                         SELECT p.post_key,p.post_json FROM resource_posts p WHERE p.account_id=?
-                        AND NOT EXISTS (SELECT 1 FROM resource_post_search s WHERE s.post_key=p.post_key)
+                        AND NOT EXISTS (
+                            SELECT 1 FROM resource_post_search s WHERE s.post_key=p.post_key AND s.normalized_title IS NOT NULL
+                        )
                         ORDER BY p.post_key LIMIT 100
                         """)) {
                     statement.setString(1, accountId);
@@ -574,10 +619,14 @@ public final class ResourceRepository {
 
     private void projectPost(Connection connection, Post post) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement("""
-                INSERT INTO resource_post_search(post_key,normalized_text) VALUES (?,?)
-                ON CONFLICT(post_key) DO UPDATE SET normalized_text=excluded.normalized_text
+                INSERT INTO resource_post_search(post_key,normalized_text,normalized_title) VALUES (?,?,?)
+                ON CONFLICT(post_key) DO UPDATE SET normalized_text=excluded.normalized_text,normalized_title=excluded.normalized_title
                 """)) {
-            statement.setString(1, post.key()); statement.setString(2, PostSearch.normalize(post.text())); statement.executeUpdate();
+            statement.setString(1, post.key());
+            statement.setString(2, PostSearch.normalize(post.text()));
+            String title = post.title() == null ? "" : post.title().strip();
+            statement.setString(3, PostSearch.normalize(title.isEmpty() ? "未命名主帖" : title));
+            statement.executeUpdate();
         }
         try (PreparedStatement statement = connection.prepareStatement("DELETE FROM resource_post_tags WHERE post_key=?")) {
             statement.setString(1, post.key()); statement.executeUpdate();
@@ -598,7 +647,7 @@ public final class ResourceRepository {
     private List<Post> readPosts(String accountId, int limit, int offset) {
         return database.read(connection -> {
             List<Post> posts = new ArrayList<>();
-            String filter = accountId == null ? "" : " WHERE account_id=?";
+            String filter = accountId == null ? " WHERE hidden=0" : " WHERE hidden=0 AND account_id=?";
             try (PreparedStatement statement = connection.prepareStatement(
                     "SELECT post_json, (SELECT exhausted FROM resource_scan_state s WHERE s.post_key=resource_posts.post_key), "
                     + "(SELECT warnings_json FROM resource_scan_state s WHERE s.post_key=resource_posts.post_key) FROM resource_posts"

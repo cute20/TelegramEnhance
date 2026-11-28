@@ -2,6 +2,7 @@ package io.github.telegramenhance.api;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 import io.github.telegramenhance.library.LibraryCatalogService;
@@ -11,6 +12,14 @@ import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 class LibraryControllerTest {
+    @Test void removalUsesTheLocalCatalogService() throws Exception {
+        var service = mock(LibraryCatalogService.class);
+        MockMvcBuilders.standaloneSetup(new LibraryController(service)).build()
+                .perform(delete("/api/library/posts/{key}", "1:-1001:album:42"))
+                .andExpect(status().isNoContent());
+        verify(service).hidePost("1:-1001:album:42");
+    }
+
     @Test void explicitSortAndCatalogAggregatesReachTheClient() throws Exception {
         var service = mock(LibraryCatalogService.class);
         when(service.catalog(null, "", "", 20, 0, "title-asc")).thenReturn(new CatalogPage(List.of(), 20, 0, 0, 0, 0, false,

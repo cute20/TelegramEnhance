@@ -27,6 +27,8 @@ public final class DownloadEngine implements AutoCloseable {
     private final ExecutorService mediaWorkers = Executors.newFixedThreadPool(4, Thread.ofPlatform().name("download-media-", 0).factory());
     private final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().name("original-download").factory());
     private volatile boolean closed; private volatile String warning;
+    private BotDownloadRecovery botRecovery;
+    @org.springframework.beans.factory.annotation.Autowired public void enableBotRecovery(BotDownloadRecovery recovery){this.botRecovery=recovery;}
     public DownloadEngine(DownloadRepository repository, DownloadFileReader reader, DownloadFileStore files, TelegramService telegram, AppPaths paths) {
         this(repository, reader, files, telegram, paths, null);
     }
@@ -62,7 +64,14 @@ public final class DownloadEngine implements AutoCloseable {
             reader.check(task.accountId(), generation);
         };
         try {
-            runItems(task, generation, check);
+            try{runItems(task,generation,check);}
+            catch(DownloadFileReader.SourceRefreshRequired missing){
+                if(botRecovery==null)throw missing;
+                if(!botRecovery.configured(task))throw new BotRecoveryStore.ResourceRequestRequired();
+                check.run();repository.recoveringSource(task.accountId(),task.id(),"正在自动重新获取机器人资源引用，已保存文件断点");
+                if(!botRecovery.recover(repository.task(task.accountId(),task.id()),generation,check))throw missing;
+                check.run();repository.recoveringSource(task.accountId(),task.id(),null);runItems(repository.task(task.accountId(),task.id()),generation,check);
+            }
             repository.finishState(task.accountId(), task.id(), "COMPLETED", null); warning = null;
         } catch (DownloadRulePolicy.Blocked blocked) {
             repository.finishState(task.accountId(), task.id(), "PAUSED", blocked.reason());
@@ -96,6 +105,7 @@ public final class DownloadEngine implements AutoCloseable {
                 try{runItem(task,item,generation,check,new ProgressWatch(nanoTime));}
                 catch(DownloadFileReader.TemporarilyUnavailable unavailable){
                     if(unavailable.minimumDelayMillis()>0)throw unavailable;
+                    if(unavailable instanceof DownloadFileReader.SourceRefreshRequired&&botRecovery!=null)throw unavailable;
                     temporary=mergeTemporary(temporary,unavailable);
                 }
                 cleanCaches(task.accountId(),generation);
@@ -163,12 +173,14 @@ public final class DownloadEngine implements AutoCloseable {
             // Real I/O/native errors take priority even when the policy gate closed first.
             if (blocked.get() != null) throw blocked.get();
             if(rateLimited.get()!=null)throw rateLimited.get();
+            if(temporary.get() instanceof DownloadFileReader.SourceRefreshRequired missing&&botRecovery!=null)throw missing;
             cleanCaches(task.accountId(),generation);
         }
         if(temporary.get()!=null)throw temporary.get();
     }
     private static DownloadFileReader.TemporarilyUnavailable mergeTemporary(DownloadFileReader.TemporarilyUnavailable first,DownloadFileReader.TemporarilyUnavailable next){
         if(first==null)return next;
+        if(next instanceof DownloadFileReader.SourceRefreshRequired&&first.minimumDelayMillis()==0)return next;
         return next.minimumDelayMillis()>first.minimumDelayMillis()
                 ?new DownloadFileReader.TemporarilyUnavailable(first.getMessage(),next.minimumDelayMillis()):first;
     }
@@ -185,8 +197,10 @@ public final class DownloadEngine implements AutoCloseable {
             files.write(task, item, (offset, count) -> { throw new IllegalStateException("已验证输出不应再次读取源文件"); }, check);
              return;
         }
-        var source = reader.resolve(task.post(), item.file(), generation);
-        try(var transfer=new FileTransfer(task,item,generation,source.fileId(),check,progress)){
+        var refreshed=botRecovery==null?null:botRecovery.source(task,item);
+        var sourcePost=refreshed==null?task.post():refreshed.post();var sourceFile=refreshed==null?item.file():refreshed.file();
+        var source = reader.resolve(sourcePost, sourceFile, generation);
+        try(var transfer=new FileTransfer(task,item,generation,source.fileId(),check,progress,sourcePost,sourceFile)){
         long nativeOffset=item.writtenBytes()==item.file().size()?0:item.writtenBytes();
         if (repository.owned(task.accountId(), item.file().uniqueId())) repository.own(task.accountId(), item.file().uniqueId(), transfer.id);
         var state = transfer.status();
@@ -224,18 +238,23 @@ public final class DownloadEngine implements AutoCloseable {
     }
     private final class FileTransfer implements AutoCloseable{
         private final Task task;private final Item item;private final long generation;
+        private final io.github.telegramenhance.library.ResourceModels.Post sourcePost;private final FrozenFile sourceFile;
         private final Runnable check;private final ProgressWatch progress;
         private final java.util.Set<Integer> attempts=new java.util.HashSet<>();
         private int id;private boolean recovered;private long lastReceived=-1,requestedOffset;
         private String progressKey;
-        FileTransfer(Task task,Item item,long generation,int id,Runnable check,ProgressWatch progress){
+        FileTransfer(Task task,Item item,long generation,int id,Runnable check,ProgressWatch progress,io.github.telegramenhance.library.ResourceModels.Post sourcePost,FrozenFile sourceFile){
             this.task=task;this.item=item;this.generation=generation;this.id=id;this.check=check;this.progress=progress;
+            this.sourcePost=sourcePost;this.sourceFile=sourceFile;
             progressKey=item.file().uniqueId()+":initial";
         }
         DownloadFileReader.Status status(){return reader.status(task.accountId(),generation,id,item.file().uniqueId(),item.file().size());}
         void start(long offset){
             requestedOffset=offset;
-            attempts.add(id);id=startFile(task,item,generation,id,offset);attempts.add(id);
+            attempts.add(id);id="BOT".equals(sourceFile.media().source())&&sourceFile.botReference()!=null
+                ?offset==0?reader.startObservedBot(sourcePost,sourceFile,generation,id):reader.startObservedBotAt(sourcePost,sourceFile,generation,id,offset)
+                :startFile(task,item,generation,id,offset);attempts.add(id);
+            if(repository.owned(task.accountId(),item.file().uniqueId()))repository.own(task.accountId(),item.file().uniqueId(),id);
             progress.begin(progressKey,status().downloadedBytes());
         }
         byte[] read(long offset,int count){
@@ -257,7 +276,7 @@ public final class DownloadEngine implements AutoCloseable {
                     check.run();
                     LOG.warn("Download failed: taskId={}, itemId={}, fileId={}, referenceRejected={}",task.id(),item.id(),id,failure.referenceRejected());
                     if(recovered||!"BOT".equals(item.file().media().source())||item.file().botReference()==null)
-                        throw new DownloadFileReader.TemporarilyUnavailable(failure.getMessage());
+                        throw afterRepairFailure(failure);
                     recover(offset);
                     continue;
                 }
@@ -280,11 +299,19 @@ public final class DownloadEngine implements AutoCloseable {
                 check.run();
                 LOG.warn("Download final receipt failed: taskId={}, itemId={}, fileId={}, referenceRejected={}",task.id(),item.id(),id,failure.referenceRejected());
                 if(recovered||!"BOT".equals(item.file().media().source())||item.file().botReference()==null)
-                    throw new DownloadFileReader.TemporarilyUnavailable(failure.getMessage());
+                    throw afterRepairFailure(failure);
                 // A full target checkpoint still needs a valid final native receipt.
                 // Revalidate the full native range, without reading target bytes twice.
                 recover(0);
             }
+        }
+        private DownloadFileReader.TemporarilyUnavailable afterRepairFailure(DownloadFileReader.DownloadFailed failure){
+            // A cached message can still contain the same rejected reference. After
+            // its one ordinary refresh, reacquire the resource rather than repeat it.
+            if(recovered&&"BOT".equals(sourceFile.media().source())&&sourceFile.botReference()!=null
+                    &&botRecovery!=null&&botRecovery.configured(task))
+                return new DownloadFileReader.SourceRefreshRequired("机器人原文件引用仍不可用，需要重新获取资源后继续；已保存文件断点");
+            return new DownloadFileReader.TemporarilyUnavailable(failure.getMessage());
         }
         private void awaitNativeRange(){
             // A full target checkpoint may be awaiting a fresh native verification.
@@ -304,7 +331,7 @@ public final class DownloadEngine implements AutoCloseable {
         }
         private void recover(long offset){
             recovered=true;int previous=id;
-            int refreshed=reader.refreshObservedBot(task.post(),item.file(),generation,previous);
+            int refreshed=reader.refreshObservedBot(sourcePost,sourceFile,generation,previous);
             check.run();reader.forgetDownload(task.accountId(),generation,previous,item.file().uniqueId(),item.file().size());
             id=refreshed;attempts.add(id);
             if(repository.owned(task.accountId(),item.file().uniqueId()))repository.own(task.accountId(),item.file().uniqueId(),id);

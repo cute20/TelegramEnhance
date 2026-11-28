@@ -23,6 +23,8 @@ export interface BotWait {
   progressObserved: boolean; timedOut: boolean
 }
 export interface BotPreview {
+  cooldownMs?: number
+  recoveryAvailable?: boolean
   id: string; revision: number; bot: { chatId: string; botUserId: string; title: string }
   messages: BotMessage[]; media: BotMedia[]; controlMessageId: string | null; recommendedButtonId: string | null
   paginationStatus: 'MORE' | 'END' | 'UNKNOWN'; currentPage: number | null; totalPages: number | null
@@ -76,6 +78,7 @@ export function validBotPreview(value: unknown): value is BotPreview {
   if (!botUuid(view.id) || !count(view.revision, Number.MAX_SAFE_INTEGER) || view.revision < 1 || !bot || !id(bot.chatId) || !id(bot.botUserId) || !text(bot.title, 512)
     || !['READY', 'WAITING', 'NEEDS_REVIEW'].includes(view.state) || !['MORE', 'END', 'UNKNOWN'].includes(view.paginationStatus)
     || view.warning !== null && !text(view.warning, 8192, true) || view.historyEnd !== true || view.nextHistoryCursor !== null
+    || view.cooldownMs !== undefined && !count(view.cooldownMs, Number.MAX_SAFE_INTEGER)
     || view.wait != null && !validBotWait(view.wait)
     || !Array.isArray(view.messages) || view.messages.length > 50 || !Array.isArray(view.media)
     || !view.media.every(item => mediaValid(item, bot.chatId)) || new Set(view.media.map(item => item.key)).size !== view.media.length) return false

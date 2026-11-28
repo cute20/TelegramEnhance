@@ -32,7 +32,7 @@ class DownloadFileReaderTest {
             clock.addAndGet(java.util.concurrent.TimeUnit.SECONDS.toNanos(2));if(request instanceof TdApi.GetMessage source)f.message.id=source.messageId;return f.read(generation,request);
         }},()->"1",()->1,clock::get);
         var frozen=reader.freeze(post,selected,1);assertEquals(158,frozen.size());assertEquals(selected.stream().map(Media::key).toList(),frozen.stream().map(file->file.media().key()).toList());
-        assertTrue(clock.get()>java.util.concurrent.TimeUnit.MINUTES.toNanos(1));assertEquals(158,f.calls.stream().filter(q->q instanceof TdApi.GetMessageProperties).count());
+        assertTrue(clock.get()>java.util.concurrent.TimeUnit.MINUTES.toNanos(1));assertEquals(158,f.calls.stream().filter(q->q instanceof TdApi.GetMessage).count());
         assertTrue(f.calls.stream().noneMatch(q->q instanceof TdApi.DownloadFile||q instanceof TdApi.ReadFilePart));
     }
     @Test void aMissingPreviewLinkIsResolvedWithoutDownloadingTheOriginal(){
@@ -49,29 +49,49 @@ class DownloadFileReaderTest {
         assertEquals("unique", frozen.uniqueId()); assertEquals(11, frozen.size());
         assertTrue(f.calls.stream().noneMatch(q -> q instanceof TdApi.DownloadFile || q instanceof TdApi.ReadFilePart));
     }
-    @Test void protectedChatsAndMessagesWithoutSavePermissionFailBeforeAnyFileOperation() {
-        for (boolean protectedChat : List.of(true, false)) {
-            var f = new Fixture(); if (protectedChat) f.chat.hasProtectedContent = true; else f.properties.canBeSaved = false;
-            assertThrows(IllegalArgumentException.class, () -> f.reader.freeze(f.post, List.of(f.media), 1));
+    @Test void readableChannelOriginalsCanFreezeAndResumeRegardlessOfSaveContentFlags() {
+        for (boolean protectedChat : List.of(true, false)) for (boolean canSave : List.of(true, false)) {
+            var f = new Fixture(); f.chat.hasProtectedContent = protectedChat; f.properties.canBeSaved = canSave;
+            f.message.canBeSaved = canSave;
+            var frozen = f.reader.freeze(f.post, List.of(f.media), 1).getFirst();
+            assertEquals("unique", frozen.uniqueId()); assertEquals(11, frozen.size());
+            assertEquals(7, f.reader.resolve(f.post, frozen, 1).fileId());
+            assertTrue(f.calls.stream().noneMatch(TdApi.GetMessageProperties.class::isInstance));
             assertTrue(f.calls.stream().noneMatch(q -> q instanceof TdApi.DownloadFile || q instanceof TdApi.ReadFilePart));
         }
     }
-    @Test void discussionMediaKeepsTheSavePermissionGateWhileValidCommentsCanFreeze() {
-        for (boolean permitted : List.of(false, true)) {
-            var f = new Fixture(); f.properties.canBeSaved = permitted;
+    @Test void readableDiscussionOriginalsCanFreezeAndResumeRegardlessOfSaveContentFlags() {
+        for (boolean protectedChat : List.of(true, false)) for (boolean canSave : List.of(false, true)) {
+            var f = new Fixture(); f.chat.hasProtectedContent = protectedChat; f.properties.canBeSaved = canSave;
             f.message.isChannelPost = false; f.message.topicId = new TdApi.MessageTopicThread(99);
             var selected = new Media(f.media.key(), f.media.message(), "COMMENT", f.media.type(), f.media.fileName(), f.media.size(), "");
             var main = new MessageRef("-1009", "200", null); var root = new MessageRef("-1001", "99", null);
             var post = new Post("1:-1009:200", "1", "-1009", "channel", "200", "title", "", null,
                     List.of(main), List.of(), "-1001", "99", List.of(root), true, "COMPLETE", List.of());
-            if (permitted) {
-                var frozen = f.reader.freeze(post, List.of(selected), 1).getFirst();
-                assertEquals("COMMENT", frozen.media().source()); assertEquals(selected.message().messageId(), frozen.media().message().messageId());
-                assertEquals("unique", frozen.uniqueId()); assertEquals(11, frozen.size());
-            } else assertThrows(IllegalArgumentException.class, () -> f.reader.freeze(post, List.of(selected), 1));
-            assertTrue(f.calls.stream().anyMatch(q -> q instanceof TdApi.GetMessageProperties));
+            var frozen = f.reader.freeze(post, List.of(selected), 1).getFirst();
+            assertEquals("COMMENT", frozen.media().source()); assertEquals(selected.message().messageId(), frozen.media().message().messageId());
+            assertEquals("unique", frozen.uniqueId()); assertEquals(11, frozen.size());
+            assertEquals(7, f.reader.resolve(post, frozen, 1).fileId());
+            f.message.topicId = new TdApi.MessageTopicThread(300);
+            assertThrows(IllegalArgumentException.class, () -> f.reader.resolve(post, frozen, 1));
+            assertTrue(f.calls.stream().noneMatch(TdApi.GetMessageProperties.class::isInstance));
             assertTrue(f.calls.stream().noneMatch(q -> q instanceof TdApi.GetFile || q instanceof TdApi.DownloadFile
                     || q instanceof TdApi.ReadFilePart || q instanceof TdApi.CancelDownloadFile || q instanceof TdApi.DeleteFile));
+        }
+    }
+    @Test void readableProtectedSourcesStillRequireTheOriginalChatMessageAndOrdinaryContent() {
+        for (String change : List.of("chat", "message", "sourceChat", "album", "selfDestruct", "ephemeral")) {
+            var f = new Fixture(); f.chat.hasProtectedContent = true; f.properties.canBeSaved = false;
+            switch (change) {
+                case "chat" -> f.chat.id = -2002;
+                case "message" -> f.message.id++;
+                case "sourceChat" -> f.message.chatId = -2002;
+                case "album" -> f.message.mediaAlbumId = 222;
+                case "selfDestruct" -> f.message.selfDestructIn = 60;
+                case "ephemeral" -> f.message.ephemeralContent = new TdApi.EphemeralMessageContent();
+            }
+            assertThrows(IllegalArgumentException.class, () -> f.reader.freeze(f.post, List.of(f.media), 1), change);
+            assertTrue(f.calls.stream().noneMatch(q -> q instanceof TdApi.DownloadFile || q instanceof TdApi.ReadFilePart), change);
         }
     }
     @Test void resumingCannotSilentlyReplaceTheFrozenRemoteVersion() {

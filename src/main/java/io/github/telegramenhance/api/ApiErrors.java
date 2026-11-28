@@ -11,6 +11,10 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 
 @RestControllerAdvice
 public class ApiErrors {
+    @ExceptionHandler(io.github.telegramenhance.telegram.TelegramService.ProxySwitchUnconfirmed.class)
+    public ResponseEntity<Map<String,String>> proxyUnconfirmed(io.github.telegramenhance.telegram.TelegramService.ProxySwitchUnconfirmed error){
+        return ResponseEntity.status(503).body(Map.of("message",error.getMessage()));
+    }
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<Map<String, String>> invalid(IllegalArgumentException error) {
         return ResponseEntity.badRequest().body(error instanceof CreationRejectedException
@@ -24,6 +28,7 @@ public class ApiErrors {
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, String>> unavailable(Exception error) {
         Throwable root = error; while (root instanceof CompletionException && root.getCause() != null) root = root.getCause();
+        if(root instanceof io.github.telegramenhance.telegram.TelegramService.ProxySwitchUnconfirmed unconfirmed)return proxyUnconfirmed(unconfirmed);
         if (root instanceof IllegalArgumentException invalid) return invalid(invalid);
         return ResponseEntity.internalServerError().body(Map.of("message", "本机操作未完成，请检查数据目录和连接状态后重试"));
     }

@@ -20,6 +20,23 @@ const source = () => ({ id: ID, post: { key: 'post', accountId: '1', channelId: 
 const task = (overrides = {}) => ({ id: ID, state: 'QUEUED', title: 'Synthetic', channelTitle: 'Synthetic', scope: 'OBSERVED_SELECTION', duplicatePolicy:'HISTORY_SKIP_V1',duplicates:0,duplicateDirectory:'D:\\test\\重复媒体',pauseRequested: false, targetDirectory: 'D:\\test', total: 1, completed: 0, skipped: 0, totalBytes: 37, items: [{ id: 'item', state: 'QUEUED', type: 'VIDEO', size: 37, fileName: 'test.mp4', downloadedBytes: 0, writtenBytes: 0, outputPath: 'D:\\test\\out.mp4', error: null }], error: null, createdAt: 1, updatedAt: 1, ...overrides })
 const downloadAutomation = overrides => ({ ruleId: ID, ruleVersion: 1, ruleName: '合成下载规则', manual: false, held: false, enabled: true, currentVersion: 1,
   window: { mode: 'WINDOW', start: '22:00', end: '08:00', timezone: 'Asia/Shanghai' }, ...overrides })
+test('correcting a bot entrance keeps the same paused task and never automatically resumes it',async t=>{
+  const paused=task({state:'PAUSED',pauseRequested:true,botSource:true})
+  const f=mount(t,'DownloadTasks',[{path:'/transfers/download/tasks?standalone=true&limit=20&offset=0',value:{items:[paused],workerWarning:null}}])
+  await flush();f.state.recoveryRequests.value[ID]='https://t.me/sample_bot?start=resource'
+  f.expect(`/transfers/download/bots/tasks/${ID}/recovery`,paused,'POST')
+  await f.state.saveRecovery(paused);await flush()
+  assert.deepEqual(f.calls.at(-1).options.body,{request:'https://t.me/sample_bot?start=resource'})
+  assert.equal(f.state.tasks.value[0].id,ID);assert.equal(f.state.tasks.value[0].state,'PAUSED')
+  assert.equal(f.state.recoveryRequests.value[ID],undefined)
+  assert.ok(f.calls.every(c=>!c.path.endsWith('/resume')))
+})
+test('changing accounts clears a bot resource entrance from the task details',async t=>{
+  const f=mount(t,'DownloadTasks',[{path:'/transfers/download/tasks?standalone=true&limit=20&offset=0',value:{items:[],workerWarning:null}}])
+  await flush();f.state.recoveryRequests.value[ID]='/start private-resource'
+  f.expect('/transfers/download/tasks?standalone=true&limit=20&offset=0',{items:[],workerWarning:null})
+  f.props.accountId='2';await flush();assert.deepEqual(f.state.recoveryRequests.value,{})
+})
 const readyUpload=()=>({id:ID,state:'READY',channelTitle:'Synthetic',postTitle:'Synthetic',postLink:'https://t.me/synthetic/1',discussionTitle:'Synthetic',sourceDirectory:'D:\\source',archiveDirectory:'D:\\archive',stopRequested:false,total:1,confirmed:0,archived:0,error:null,createdAt:1,updatedAt:1,groups:[{id:'1',number:1,mediaType:'VIDEO',state:'READY',items:[{id:'item',fileName:'clip.mp4',mediaType:'VIDEO',size:37,state:'READY',formalMessageId:null,archivePath:null,error:null}]}]})
 class ApiError extends Error { constructor(message, status) { super(message); this.status = status } }
 function mount(t, name, initial = [], initialProps = {}) {

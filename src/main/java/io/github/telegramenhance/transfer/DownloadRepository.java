@@ -69,6 +69,11 @@ public final class DownloadRepository {
     public Task create(String account, String operation, String fingerprint, Post post, Path root, List<FrozenFile> files) {
         return database.write(c -> { String policy=DownloadSettings.readPolicy(c);return create(c,account,operation,fingerprint,post,root,files,policy,HISTORY_SKIP.equals(policy)); });
     }
+    public Task createBot(String account,String operation,String fingerprint,Post post,Path root,List<FrozenFile> files,BotRecoveryStore recovery,String request){
+        BotRecoveryStore.bot(post);
+        String cipher=recovery.protect(request);
+        return database.write(c->{String policy=DownloadSettings.readPolicy(c);var task=create(c,account,operation,fingerprint,post,root,files,policy,HISTORY_SKIP.equals(policy));recovery.attach(c,task,cipher);return task;});
+    }
     public Task create(String account, String operation, String fingerprint, Post post, Path root, List<FrozenFile> files, String policy) {
         if (!List.of(HISTORY_SKIP, KEEP_DUPLICATES).contains(policy)) throw new IllegalArgumentException("下载策略无效");
         return database.write(c -> create(c,account,operation,fingerprint,post,root,files,policy,false));
@@ -342,6 +347,9 @@ public final class DownloadRepository {
     private static Retry retry(Connection c,String account,String id)throws SQLException{
         try(var q=c.prepareStatement("SELECT attempt,next_attempt_at FROM download_task_retries WHERE account_id=? AND task_id=?")){q.setString(1,account);q.setString(2,id);try(var row=q.executeQuery()){return row.next()?new Retry(row.getInt(1),row.getLong(2)):null;}}
     }
+    public void recoveringSource(String account,String id,String message){database.write(c->{
+        update(c,"UPDATE download_tasks SET error_message=?,updated_at=? WHERE task_id=? AND account_id=? AND state='RUNNING' AND pause_requested=0",message,now(),id,account);return null;
+    });}
     private static boolean held(Connection c,String account,String id)throws SQLException{
         try(var q=c.prepareStatement("SELECT 1 FROM download_rule_tasks WHERE account_id=? AND task_id=? AND held=1")){q.setString(1,account);q.setString(2,id);try(var row=q.executeQuery()){return row.next();}}
     }
@@ -491,7 +499,7 @@ public final class DownloadRepository {
     public TaskView view(Task task) {
         Path directory = Path.of(task.targetRoot()).resolve(task.relativeDirectory());
         var items = task.items().stream().map(i -> new ItemView(i.id(), i.file().fileName(), i.file().media().type(), i.state(), i.file().size(), i.downloadedBytes(), i.writtenBytes(), i.state().equals("SKIPPED_HISTORY") ? null : i.plan()==null?directory.resolve(i.relativeFile()).toString():Path.of(task.targetRoot()).resolve(i.plan().relativePath()).toString(), i.error(), i.history(),i.file().media().message().link(),i.plan()==null?null:i.plan().duplicate(),i.plan()==null||i.plan().manifestRelative()==null?null:Path.of(task.targetRoot()).resolve(i.plan().manifestRelative()).toString())).toList();
-        return new TaskView(task.id(), task.post().title(), task.post().channelTitle(), task.state(), task.pauseRequested(), directory.toString(), "OBSERVED_SELECTION", items.size(), items.stream().filter(i -> i.state().equals("COMPLETED")).count(), items.stream().filter(i -> i.state().equals("SKIPPED_HISTORY")).count(), items.stream().mapToLong(ItemView::size).sum(), task.error(), task.createdAt(), task.updatedAt(), items,task.duplicatePolicy(),items.stream().filter(i->i.state().equals("COMPLETED")&&i.duplicate()!=null).count(),Path.of(task.targetRoot(),"重复媒体").toString(),automation(task),"QUEUED".equals(task.state())&&!task.pauseRequested()?retry(task.accountId(),task.id()):null);
+        return new TaskView(task.id(), task.post().title(), task.post().channelTitle(), task.state(), task.pauseRequested(), directory.toString(), "OBSERVED_SELECTION", items.size(), items.stream().filter(i -> i.state().equals("COMPLETED")).count(), items.stream().filter(i -> i.state().equals("SKIPPED_HISTORY")).count(), items.stream().mapToLong(ItemView::size).sum(), task.error(), task.createdAt(), task.updatedAt(), items,task.duplicatePolicy(),items.stream().filter(i->i.state().equals("COMPLETED")&&i.duplicate()!=null).count(),Path.of(task.targetRoot(),"重复媒体").toString(),automation(task),"QUEUED".equals(task.state())&&!task.pauseRequested()?retry(task.accountId(),task.id()):null,task.post().key().startsWith("bot:"));
     }
     private Automation automation(Task task){return database.read(c->{try(var q=c.prepareStatement("SELECT b.rule_id,b.rule_version,b.snapshot_json,b.manual,b.held,r.enabled,r.current_version FROM download_rule_tasks b JOIN download_rules r ON r.id=b.rule_id AND r.account_id=b.account_id WHERE b.task_id=? AND b.account_id=? LIMIT 1")){q.setString(1,task.id());q.setString(2,task.accountId());try(var r=q.executeQuery()){if(!r.next())return null;var frozen=decode(r.getString(3),io.github.telegramenhance.downloadrules.DownloadRuleModels.Input.class);return new Automation(r.getString(1),r.getLong(2),frozen.name(),r.getBoolean(4),r.getBoolean(5),r.getBoolean(6),r.getLong(7),frozen.window());}}});}
     private Task task(Connection c, String account, String id) throws SQLException {

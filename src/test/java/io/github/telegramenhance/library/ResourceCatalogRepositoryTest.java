@@ -20,6 +20,52 @@ class ResourceCatalogRepositoryTest {
     @TempDir Path directory;
 
     @Test
+    void migratedPostsStayVisibleUntilHiddenAndUpdatingThemDoesNotRestoreThem() {
+        var paths = new AppPaths(directory);
+        Post target = post("1", "-1001", "100", "#hidden", "target");
+        Post anotherAccount = post("2", "-1001", "100", "#private", "another account");
+        var all = query(List.of(), "", "");
+        var media = comment(target, "601", "VIDEO", "sample.mp4", "saved");
+        try (Database database = new Database(paths)) {
+            var repository = new ResourceRepository(database);
+            repository.savePost(target);
+            repository.savePost(anotherAccount);
+            repository.savePage(page(target, List.of(media), true));
+            database.write(connection -> {
+                try (Statement statement = connection.createStatement()) {
+                    statement.execute("ALTER TABLE resource_posts DROP COLUMN hidden");
+                    statement.execute("PRAGMA user_version=20");
+                }
+                return null;
+            });
+        }
+        try (Database database = new Database(paths)) {
+            var repository = new ResourceRepository(database);
+            assertEquals(1, repository.catalog("1", all, 20, 0).total());
+            assertThrows(IllegalArgumentException.class, () -> repository.hidePost("1", anotherAccount.key()));
+            repository.hidePost("1", target.key());
+            repository.hidePost("1", target.key());
+            repository.savePost(target);
+            assertEquals(1, repository.catalog("2", all, 20, 0).total());
+        }
+        try (Database database = new Database(paths)) {
+            var repository = new ResourceRepository(database);
+            var catalog = repository.catalog("1", all, 20, 0);
+            assertEquals(0, catalog.total());
+            assertEquals(0, catalog.indexedPosts());
+            assertEquals(0, catalog.indexedChannels());
+            assertTrue(catalog.facets().tags().isEmpty());
+            assertTrue(repository.channels("1").isEmpty());
+            assertTrue(repository.posts("1", 20, 0).isEmpty());
+            assertEquals(List.of(media), repository.detail(target.key(), 20, 0).commentMedia());
+
+            repository.addPost(target);
+            assertEquals(target.key(), repository.catalog("1", all, 20, 0).items().getFirst().post().key());
+            assertEquals(List.of(media), repository.detail(target.key(), 20, 0).commentMedia());
+        }
+    }
+
+    @Test
     void channelsAndCatalogIsolateAccountsAndUseTheLatestChannelSnapshot() {
         try (Database database = new Database(new AppPaths(directory))) {
             ResourceRepository repository = new ResourceRepository(database);
@@ -49,14 +95,15 @@ class ResourceCatalogRepositoryTest {
     }
 
     @Test
-    void normalizedTagsAndKeywordsUseAndMatchingOnlyAgainstMainText() {
+    void keywordsMatchTitlesOrMainTextAndTagsStillComeFromMainText() {
         try (Database database = new Database(new AppPaths(directory))) {
             ResourceRepository repository = new ResourceRepository(database);
             Post match = post("1", "-1001", "100", "#ＢＥＩＪＩＮＧ #旅行 ＣＡＦÉ 北京 日记", "unrelated title");
             Post longerTag = post("1", "-1001", "200", "#beijing #旅行计划 café 北京", "long tag");
-            Post missingKeyword = post("1", "-1002", "100", "#beijing #旅行 北京", "missing café");
+            Post missingKeyword = post("1", "-1002", "100", "#beijing #旅行 北京", "missing keyword");
             Post titleOnly = post("1", "-1001", "300", "普通主帖", "#beijing #旅行 café 北京");
-            for (Post post : List.of(match, longerTag, missingKeyword, titleOnly)) repository.savePost(post);
+            Post mediaOnly = post("1", "-1001", "400", "", "主帖 400");
+            for (Post post : List.of(match, longerTag, missingKeyword, titleOnly, mediaOnly)) repository.savePost(post);
             Media comment = comment(titleOnly, "601", "VIDEO", "#beijing #旅行 café 北京.mp4", "#beijing #旅行 café 北京");
             repository.savePage(page(titleOnly, List.of(comment), false));
             var result = repository.catalog("1", query(List.of("-1001", "-1002"), "#ＢＥＩＪＩＮＧ #旅行", "CAFÉ 北京"), 20, 0);
@@ -64,7 +111,16 @@ class ResourceCatalogRepositoryTest {
             assertEquals(match.key(), result.items().getFirst().post().key());
             assertEquals(List.of("beijing", "旅行"), result.items().getFirst().tags());
             assertEquals(0L, repository.catalog("1", query(List.of("-1002"), "beijing 旅行", "café 北京"), 20, 0).total());
-            assertEquals(0L, repository.catalog("1", query(List.of(), "", "300"), 20, 0).total(), "Fallback titles and IDs are not text matches");
+            assertEquals(titleOnly.key(), repository.catalog("1", query(List.of(), "", "café 普通"), 20, 0).items().getFirst().post().key());
+            database.write(connection -> {
+                try (var update = connection.prepareStatement("UPDATE resource_post_search SET normalized_title=NULL WHERE post_key=?")) {
+                    update.setString(1, mediaOnly.key());
+                    update.executeUpdate();
+                }
+                return null;
+            });
+            assertEquals(mediaOnly.key(), repository.catalog("1", query(List.of(), "", "主帖 ４００"), 20, 0).items().getFirst().post().key());
+            assertEquals(0L, repository.catalog("1", query(List.of(), "", "300"), 20, 0).total());
             assertEquals(result.items().getFirst().post().coverage(), repository.detail(match.key(), 20, 0).coverage());
         }
     }

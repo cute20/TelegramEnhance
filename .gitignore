@@ -12,6 +12,11 @@ data/
 .idea/
 .vscode/
 
+# Python test caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
 # Local working notes and private validation evidence
 /AGENTS.md
 /.agents/

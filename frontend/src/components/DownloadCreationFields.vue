@@ -63,7 +63,7 @@ onBeforeUnmount(() => { disposed = true; generation++ })
       <label v-else>频道来源<input class="input" :value="modelValue.source" placeholder="频道链接、@用户名、频道ID或私有频道主帖链接" maxlength="2048" autocomplete="off" @input="source(($event.target as HTMLInputElement).value)" /></label>
       <p v-if="error" class="field-error" role="status">{{ error }}</p>
       <div v-if="modelValue.entry !== 'POST'" class="field-columns"><label>主帖标签 · 全部满足<input class="input" :value="modelValue.tags" placeholder="留空不限标签" maxlength="2048" @input="update({tags:($event.target as HTMLInputElement).value})" /></label><label>主帖关键词 · 全部包含<input class="input" :value="modelValue.keywords" placeholder="留空不限关键词" maxlength="2048" @input="update({keywords:($event.target as HTMLInputElement).value})" /></label></div>
-      <details v-if="dateFiltering!==false && modelValue.entry!=='POST'" class="download-date-filters"><summary>高级筛选 · 发布时间</summary><div class="field-columns"><label>开始日期<input type="date" class="input" :value="modelValue.startDate??''" :max="modelValue.endDate||undefined" @input="update({startDate:($event.target as HTMLInputElement).value})" /></label><label>结束日期<input type="date" class="input" :value="modelValue.endDate??''" :min="modelValue.startDate||undefined" @input="update({endDate:($event.target as HTMLInputElement).value})" /></label></div><small>日期范围用于频道历史扫描，按主帖发布时间和北京时间筛选，包含起止当天；留空则不限。</small><p v-if="datesError" class="field-error" role="alert">{{datesError}}</p></details>
+      <details v-if="dateFiltering!==false && modelValue.entry!=='POST'" class="download-date-filters"><summary>高级筛选 · 发布时间</summary><div class="field-columns"><label>开始日期<input type="date" class="input" :value="modelValue.startDate??''" :max="modelValue.endDate||undefined" @input="update({startDate:($event.target as HTMLInputElement).value})" /></label><label>结束日期<input type="date" class="input" :value="modelValue.endDate??''" :min="modelValue.startDate||undefined" @input="update({endDate:($event.target as HTMLInputElement).value})" /></label></div><small>北京时间，包含起止当天。</small><p v-if="datesError" class="field-error" role="alert">{{datesError}}</p></details>
       <small v-else-if="modelValue.startDate||modelValue.endDate">日期范围用于频道历史扫描，当前指定主帖或自动规则不应用该条件；切回频道扫描时保留原日期。</small>
       <fieldset class="media-options">
         <legend>评论媒体类型 <span>可多选</span></legend>
@@ -72,7 +72,7 @@ onBeforeUnmount(() => { disposed = true; generation++ })
           <button v-for="item in mediaTypes" :key="item.type" type="button" :aria-pressed="modelValue.types.includes(item.type)" :class="{selected:modelValue.types.includes(item.type)}" @click="type(item.type)"><AppIcon name="check" />{{ item.label }}</button>
         </div>
         <label class="main-media-option" :class="{selected:modelValue.includeMain}">
-          <span class="main-media-copy"><strong>包含主帖自身全部媒体</strong><small>同时包含主帖中的图片、视频等附件，不受上方评论类型筛选限制。</small></span>
+          <span class="main-media-copy"><strong>包含主帖自身全部媒体</strong><small>评论类型筛选仅作用于评论。</small></span>
           <input type="checkbox" role="switch" aria-label="包含主帖自身全部媒体" :checked="modelValue.includeMain" @change="update({includeMain:($event.target as HTMLInputElement).checked})" />
         </label>
       </fieldset>
@@ -83,36 +83,36 @@ onBeforeUnmount(() => { disposed = true; generation++ })
 <style scoped>
 .creation-fields{min-width:0;margin:18px 0}
 .creation-fields fieldset{border:0;padding:0;min-width:0}
-.creation-fields label{display:flex;flex-direction:column;gap:7px;margin:15px 0;font-size:13px;color:#69879d}
+.creation-fields label{display:flex;flex-direction:column;gap:7px;margin:15px 0;font-size: var(--text-sm);color:var(--muted)}
 .creation-fields .input{width:100%;min-width:0}
 .source-options{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
-.source-options button{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:38px;border:1px solid #d9e4ee;border-radius:7px;padding:8px 13px;background:#fff;color:#607f97;font-size:13px;line-height:1.5;transition:background .15s,border-color .15s,color .15s}
-.source-options button:hover:enabled{border-color:#a9cbe7;background:#f4f8fd}
-.source-options button.selected{background:#eaf3ff;border-color:#a8ccee;color:#246ca9;font-weight:600}
-.source-options button:focus-visible{outline:2px solid #277fce;outline-offset:3px}
+.source-options button{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:38px;border:1px solid var(--line);border-radius: var(--control-radius);padding:8px 13px;background:var(--surface);color:var(--muted);font-size: var(--text-sm);line-height:1.5;transition:background .15s,border-color .15s,color .15s}
+.source-options button:hover:enabled{border-color:var(--accent-line);background:var(--surface-subtle)}
+.source-options button.selected{background:var(--accent-wash);border-color:var(--accent-line);color:var(--accent);font-weight:600}
+.source-options button:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 .source-options button:disabled{opacity:.55;cursor:not-allowed}
 .channel-field{display:flex;align-items:end;gap:10px}
-.channel-field>.btn{flex-shrink:0;font-size:12px;margin-bottom:0}
+.channel-field>.btn{flex-shrink:0;font-size: var(--text-xs);margin-bottom:0}
 .field-columns{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:15px}
 .media-options{margin-top:22px}
-.media-options legend{font-size:13px;color:#69879d}
-.media-options legend>span{margin-left:6px;font-size:12px;color:#8b9eae}
+.media-options legend{font-size: var(--text-sm);color:var(--muted)}
+.media-options legend>span{margin-left:6px;font-size: var(--text-xs);color:var(--muted)}
 .media-type-options button>.icon{width:14px;height:14px;opacity:0}
 .media-type-options button.selected>.icon{opacity:1}
-.creation-fields .main-media-option{flex-direction:row;align-items:center;justify-content:space-between;gap:20px;padding:13px 15px;margin:16px 0 20px;border:1px solid #e0e8f0;border-radius:9px;background:#f8fafc;cursor:pointer;transition:background .15s,border-color .15s}
-.creation-fields .main-media-option.selected{background:#f1f7fe;border-color:#bed8ee}
-.main-media-option:hover{border-color:#a9cbe7}
+.creation-fields .main-media-option{flex-direction:row;align-items:center;justify-content:space-between;gap:20px;padding:13px 15px;margin:16px 0 20px;border:1px solid var(--line);border-radius: var(--radius);background:var(--surface-subtle);cursor:pointer;transition:background .15s,border-color .15s}
+.creation-fields .main-media-option.selected{background:var(--accent-wash);border-color:var(--accent-line)}
+.main-media-option:hover{border-color:var(--accent-line)}
 .main-media-copy{display:flex;flex-direction:column;gap:3px;min-width:0}
-.main-media-copy strong{font-size:13px;font-weight:600;line-height:1.7;color:#365b78}
-.main-media-copy small{font-size:12px;line-height:1.7;color:#748ca0}
-.main-media-option input{appearance:none;position:relative;flex:0 0 38px;width:38px;height:22px;border:1px solid #c3cfdb;border-radius:11px;margin:0;background:#c3cfdb;cursor:pointer;transition:background .15s,border-color .15s}
-.main-media-option input::before{content:'';position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 3px #24425a26;transition:transform .15s}
-.main-media-option input:checked{background:#277fce;border-color:#277fce}
+.main-media-copy strong{font-size: var(--text-sm);font-weight:600;line-height:1.7;color:var(--ink)}
+.main-media-copy small{font-size: var(--text-xs);line-height:1.7;color:var(--muted)}
+.main-media-option input{appearance:none;position:relative;flex:0 0 38px;width:38px;height:22px;border:1px solid var(--line-strong);border-radius: var(--radius);margin:0;background:var(--line-strong);cursor:pointer;transition:background .15s,border-color .15s}
+.main-media-option input::before{content:'';position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:var(--surface);box-shadow:var(--shadow);transition:transform .15s}
+.main-media-option input:checked{background:var(--accent);border-color:var(--accent)}
 .main-media-option input:checked::before{transform:translateX(16px)}
-.main-media-option input:focus-visible{outline:2px solid #277fce;outline-offset:3px}
+.main-media-option input:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 .main-media-option:has(input:disabled){opacity:.55;cursor:not-allowed}
 .main-media-option input:disabled{cursor:not-allowed}
-.field-error{font-size:12px;line-height:1.8;color:#a4824d}
+.field-error{font-size: var(--text-xs);line-height:1.8;color:var(--warning)}
 @media(max-width:600px){.field-columns{grid-template-columns:minmax(0,1fr);gap:0}.channel-field{align-items:stretch;flex-direction:column}.channel-field>.btn{align-self:flex-end}.source-options{gap:6px}.source-options button{padding:8px 11px}.creation-fields .main-media-option{gap:12px;padding:12px}}
 @media(forced-colors:active){.main-media-option input{appearance:auto}.main-media-option input::before{display:none}}
 @media(prefers-reduced-motion:reduce){.main-media-option input::before{transition:none}}

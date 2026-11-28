@@ -32,7 +32,11 @@ public final class DownloadModels {
                            String sourceLink, Duplicate duplicate, String manifestPath) { }
     public record TaskView(String id, String title, String channelTitle, String state, boolean pauseRequested,
                            String targetDirectory, String scope, int total, long completed, long skipped, long totalBytes,
-                           String error, long createdAt, long updatedAt, List<ItemView> items, String duplicatePolicy, long duplicates, String duplicateDirectory, Automation automation, Retry retry) {
+                           String error, long createdAt, long updatedAt, List<ItemView> items, String duplicatePolicy, long duplicates, String duplicateDirectory, Automation automation, Retry retry, boolean botSource) {
+        public TaskView(String id,String title,String channelTitle,String state,boolean pauseRequested,String targetDirectory,String scope,int total,long completed,long skipped,long totalBytes,
+                String error,long createdAt,long updatedAt,List<ItemView> items,String duplicatePolicy,long duplicates,String duplicateDirectory,Automation automation,Retry retry){
+            this(id,title,channelTitle,state,pauseRequested,targetDirectory,scope,total,completed,skipped,totalBytes,error,createdAt,updatedAt,items,duplicatePolicy,duplicates,duplicateDirectory,automation,retry,false);
+        }
         public TaskView(String id,String title,String channelTitle,String state,boolean pauseRequested,String targetDirectory,String scope,int total,long completed,long skipped,long totalBytes,
                 String error,long createdAt,long updatedAt,List<ItemView> items,String duplicatePolicy,long duplicates,String duplicateDirectory,Automation automation){
             this(id,title,channelTitle,state,pauseRequested,targetDirectory,scope,total,completed,skipped,totalBytes,error,createdAt,updatedAt,items,duplicatePolicy,duplicates,duplicateDirectory,automation,null);

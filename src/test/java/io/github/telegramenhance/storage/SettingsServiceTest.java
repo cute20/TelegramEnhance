@@ -186,6 +186,22 @@ class SettingsServiceTest {
         }
     }
 
+    @Test void preparingSettingsDoesNotWriteAndAStaleDraftCannotOverwriteAnotherSave(){
+        try(var database=new Database(new AppPaths(directory))){
+            var settings=new SettingsService(database,new SecretProtector());settings.save(new SettingsUpdate(12345,HASH,socks(PASSWORD)));
+            var before=settings.credentials();var draft=settings.prepare(new SettingsUpdate(12345,"",new ProxyInput("HTTP","candidate.example",8080,"","")));
+            assertEquals(before,settings.credentials());assertFalse(draft.toString().contains(HASH));assertFalse(draft.toString().contains(PASSWORD));
+            settings.save(new SettingsUpdate(12345,"",new ProxyInput("HTTP","other.example",8081,"","")));
+            var newer=settings.credentials();assertThrows(IllegalStateException.class,()->settings.commit(draft));assertEquals(newer,settings.credentials());
+        }
+    }
+    @Test void committingAProxyDraftDoesNotReplaceASessionKeyGeneratedAfterPreparation(){
+        try(var database=new Database(new AppPaths(directory))){
+            var settings=new SettingsService(database,new SecretProtector());settings.save(new SettingsUpdate(12345,HASH,socks(PASSWORD)));
+            var draft=settings.prepare(new SettingsUpdate(12345,"",new ProxyInput("DIRECT","",0,"","")));
+            byte[] key=settings.tdlibKey();settings.commit(draft);assertArrayEquals(key,settings.tdlibKey());
+        }
+    }
     private ProxyInput socks(String password) { return new ProxyInput("SOCKS5", "127.0.0.1", 1080, "proxy-user", password); }
 
     private Map<String, String> stored(Database database) {

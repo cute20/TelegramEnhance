@@ -6,6 +6,11 @@ import java.util.List;
 public final class ResourceModels {
     private ResourceModels() { }
 
+    public static String postKey(String accountId, String channelId, String messageId, String albumId) {
+        String identity = albumId == null || "0".equals(albumId) ? messageId : "album:" + albumId;
+        return accountId + ":" + channelId + ":" + identity;
+    }
+
     public record MessageRef(String chatId, String messageId, String link) { }
     public record AlbumEvidence(boolean complete, String method, String newerBoundaryId, String olderBoundaryId) { }
     public record CommentObservation(MessageRef message, boolean mediaComplete, List<String> warnings) {

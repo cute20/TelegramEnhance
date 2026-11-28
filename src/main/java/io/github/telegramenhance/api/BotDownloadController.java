@@ -28,6 +28,7 @@ public final class BotDownloadController {
         return result;
     }
     @GetMapping("/tasks/by-operation/{id}") public BotDownloadService.Lookup lookup(@PathVariable String id){return bots.lookup(id);}
+    @PostMapping("/tasks/{id}/recovery") public CompletableFuture<TaskView> recovery(@PathVariable String id,@RequestBody BotDownloadService.RecoveryRequest input){return bots.updateRecovery(id,input);}
     @PostMapping("/preparations") public CompletableFuture<BotDownloadService.Preparation> prepare(@RequestBody BotDownloadService.Create input){return bots.prepare(input);}
     @GetMapping("/preparations/{id}") public ResponseEntity<BotDownloadService.Preparation> preparation(@PathVariable String id){return ResponseEntity.ofNullable(bots.preparation(id));}
 }

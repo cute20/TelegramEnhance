@@ -13,6 +13,37 @@ function Get-RunningWorkbench {
     }
     return $null
 }
+function Get-LaunchJar([string]$jarPath) {
+    # Maven can replace target artifacts while Java is still reading resources.
+    $runtimeJars = Join-Path $projectRoot '.runtime/workbench'
+    New-Item -ItemType Directory -Path $runtimeJars -Force | Out-Null
+    $source = [IO.File]::OpenRead($jarPath)
+    try {
+        $hash = (Get-FileHash -InputStream $source -Algorithm SHA256).Hash
+        $launchJar = Join-Path $runtimeJars "workbench-$hash.jar"
+        if (Test-Path -LiteralPath $launchJar -PathType Leaf) { return $launchJar }
+
+        $temporaryJar = Join-Path $runtimeJars ("workbench-" + [Guid]::NewGuid().ToString('N') + '.tmp')
+        try {
+            $destination = [IO.File]::Open($temporaryJar, 'CreateNew', 'Write', 'None')
+            try {
+                $source.Position = 0
+                $source.CopyTo($destination)
+            } finally {
+                $destination.Dispose()
+            }
+            try { [IO.File]::Move($temporaryJar, $launchJar) }
+            catch [IO.IOException] {
+                if (!(Test-Path -LiteralPath $launchJar -PathType Leaf)) { throw }
+            }
+        } finally {
+            if (Test-Path -LiteralPath $temporaryJar -PathType Leaf) { Remove-Item -LiteralPath $temporaryJar }
+        }
+        return $launchJar
+    } finally {
+        $source.Dispose()
+    }
+}
 $running = Get-RunningWorkbench
 if (!$running) {
     if (!(Test-Path -LiteralPath (Join-Path $dataRoot 'metadata.sqlite'))) {
@@ -51,9 +82,11 @@ if (!$running) {
         }
     }
     if (!(Test-Path -LiteralPath $jar)) { throw '请先运行 scripts/build.ps1' }
+    $launchJar = Get-LaunchJar $jar
     $javaExe = if ($JavaHome) { Join-Path $JavaHome 'bin/java.exe' } else { (Get-Command java.exe).Source }
     New-Item -ItemType Directory -Path $dataRoot -Force | Out-Null
-    $arguments = @('-Xms64m','-Xmx512m', ('"-Dworkbench.data=' + $dataRoot + '"'), '-cp','"target/telegram-resource-workbench-0.1.0-SNAPSHOT.jar;target/lib/*"','io.github.telegramenhance.WorkbenchApplication')
+    $classPath = $launchJar + ';' + (Join-Path $projectRoot 'target/lib/*')
+    $arguments = @('-Xms64m','-Xmx512m', ('"-Dworkbench.data=' + $dataRoot + '"'), '-cp', ('"' + $classPath + '"'), 'io.github.telegramenhance.WorkbenchApplication')
     $process = Start-Process -FilePath $javaExe -ArgumentList $arguments -WorkingDirectory $projectRoot -WindowStyle Hidden -RedirectStandardOutput (Join-Path $dataRoot 'backend.log') -RedirectStandardError (Join-Path $dataRoot 'backend-error.log') -PassThru
     for ($attempt = 0; $attempt -lt 60; $attempt++) {
         Start-Sleep -Milliseconds 500
@@ -64,5 +97,13 @@ if (!$running) {
     if (!$running) { throw "后台尚未就绪，查看 $dataRoot\backend.log" }
 }
 $localUrl = "http://127.0.0.1:$($running.port)/"
+try {
+    $page = Invoke-WebRequest -UseBasicParsing -Uri $localUrl -TimeoutSec 5
+    $entry = [Regex]::Match($page.Content, '<script\b[^>]*\bsrc="(/assets/[^"]+\.js)"')
+    if (!$entry.Success) { throw '找不到前端入口脚本。' }
+    $null = Invoke-WebRequest -UseBasicParsing -Uri ($localUrl.TrimEnd('/') + $entry.Groups[1].Value) -TimeoutSec 5
+} catch {
+    throw '本机后台已响应，但页面文件无法读取。请安全关闭项目后重新启动。'
+}
 Write-Output "Telegram 资源台已启动：$localUrl"
 if (!$NoBrowser) { Start-Process ($localUrl + '#token=' + $running.token) -WindowStyle Hidden }

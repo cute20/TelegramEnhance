@@ -106,12 +106,17 @@ onBeforeUnmount(() => { disposed = true; generation++; visibilityGeneration++; v
 <template>
   <div ref="previewRoot" :class="['post-preview', icon, { 'has-preview': imageSource, 'preview-loading': loading, 'compact-preview': compact }]" :title="previewTitle" :aria-busy="loading">
     <img v-if="imageSource" :key="imageIdentity" :data-preview-generation="imageIdentity" :src="imageSource" :width="imageWidth" :height="imageHeight" :alt="`Telegram ${imageLabel}`" loading="lazy" decoding="async" referrerpolicy="no-referrer" @load="imageLoaded" @error="imageFailed" />
-    <template v-else><span class="post-preview-decoration" aria-hidden="true" /><AppIcon :name="icon" /></template>
-    <span class="post-preview-caption">{{ imageSource ? imageLabel : loading ? '读取预览…' : '暂无预览' }}</span>
+    <AppIcon v-else :name="icon" />
   </div>
 </template>
 
 <style scoped>
-.post-preview{position:absolute;inset:0;display:grid;place-items:center;overflow:hidden}.post-preview>img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}.post-preview>.icon{position:relative;width:44px;height:44px;stroke-width:1.3;color:#7a9bb9;z-index:1}.post-preview.photo>.icon{color:#779c8b}.post-preview.audio>.icon{color:#9586b4}.post-preview.file>.icon{color:#aa9670}.post-preview-caption{position:absolute;left:12px;top:11px;z-index:1;font-size:11px;line-height:1.6;color:#5f7d95;letter-spacing:.2px;white-space:nowrap}.post-preview.has-preview>.post-preview-caption{background:#17344b99;border:1px solid #ffffff30;border-radius:4px;color:#fff;padding:2px 6px;backdrop-filter:blur(4px)}.preview-loading>.icon{opacity:.45}.post-preview-decoration{position:absolute;width:88px;height:88px;border:1px solid #ffffffa8;border-radius:22px;transform:rotate(-13deg);background:#ffffff25}.post-preview-decoration:after{content:'';position:absolute;inset:10px;border:1px solid #ffffff70;border-radius:16px;transform:rotate(26deg)}
-.post-preview.compact-preview{position:relative;inset:auto;width:80px;height:60px;border-radius:5px;background:#eff4f8}.compact-preview>.icon{width:25px;height:25px}.compact-preview>.post-preview-caption{left:4px;top:3px;font-size:9px;letter-spacing:0}.compact-preview.has-preview>.post-preview-caption{padding:1px 3px}.compact-preview .post-preview-decoration{width:42px;height:42px;border-radius:10px}.compact-preview .post-preview-decoration:after{inset:5px;border-radius:7px}
+.post-preview { position: absolute; inset: 0; display: grid; place-items: center; overflow: hidden; }
+.post-preview > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.post-preview > .icon { width: 38px; height: 38px; stroke-width: 1.4; color: var(--ink); }
+.post-preview.audio > .icon { color: var(--muted); }
+.post-preview.file > .icon { color: var(--warning); }
+.preview-loading > .icon { opacity: .55; }
+.post-preview.compact-preview { position: relative; inset: auto; width: 80px; height: 60px; border-radius: var(--control-radius); background: var(--surface-subtle); }
+.compact-preview > .icon { width: 24px; height: 24px; }
 </style>

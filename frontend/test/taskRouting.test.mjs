@@ -75,7 +75,7 @@ test('task center defaults to the unified all tab and does not mount unrelated d
   let tree = f.render()
   for (const name of ['DownloadTasks','DownloadBatches','UploadTasks']) assert.equal(component(tree,name),undefined)
   const labels=nodes(tree).filter(node=>node.type==='button').map(text)
-  for(const label of ['全部','上传','下载','扫描','全部暂停'])assert.ok(labels.includes(label))
+  for(const label of ['全部','上传','下载','扫描','暂停整个账号'])assert.ok(labels.includes(label))
   f.state.select('upload');await flush();assert.equal(f.state.selected.value,'upload');assert.deepEqual(f.events,[['update:category','upload']])
 })
 test('external legacy batch navigation selects the unified download tab and hiding preserves selection', async t => {
@@ -155,8 +155,10 @@ test('global transfer and rule-page create shortcuts share one composer with exp
 })
 test('all four creation modes reuse existing bodies in one modal shell',async t=>{
   const f=mount(t,'TransferComposer')
-  let tree=f.render();assert.ok(component(tree,'RuleFormDialog'));assert.equal(component(tree,'RuleFormDialog').props['stable-size'],true);assert.equal(component(tree,'NewTransfer').props.embedded,true)
+  let tree=f.render();assert.ok(component(tree,'RuleFormDialog'));assert.equal(component(tree,'RuleFormDialog').props['stable-size'],false);assert.equal(component(tree,'NewTransfer').props.embedded,true)
   assert.equal(component(tree,'NewTransfer').props['initial-direction'],'download')
+  f.state.reviewOpen.value = true
+  assert.equal(component(f.render(),'RuleFormDialog').props['stable-size'],true)
   f.state.selectDirection('upload');await flush();assert.equal(component(f.render(),'NewTransfer').props['initial-direction'],'upload')
   f.state.selectMode('RULE');await flush();tree=f.render();assert.equal(component(tree,'NewTransfer'),undefined);assert.equal(component(tree,'RuleWorkspace').props['create-only'],true);assert.equal(component(tree,'RuleWorkspace').props.embedded,true)
   f.state.selectDirection('download');await flush();tree=f.render();assert.equal(component(tree,'DownloadRules').props['create-only'],true);assert.equal(component(tree,'RuleWorkspace'),undefined)

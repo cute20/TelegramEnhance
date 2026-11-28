@@ -9,11 +9,16 @@ import AppIcon from './AppIcon.vue'
 const props = withDefaults(defineProps<{ authorized: boolean; available: boolean; accountId: string | null; active?: boolean; actionTarget?: string; defaultDownloadDirectory?: string }>(), { active: true })
 const emit = defineEmits<{ locked: [value: boolean]; tasks: [category: 'download']; accessError: [cause: ApiError]; stage: [value: 'parameters' | 'preview' | 'confirm' | 'complete'] }>()
 const source = ref(''), targetDirectory = ref(''), preview = ref<BotPreview | null>(null), selected = ref<string[]>([])
+const recoveryRequest = ref('')
 const busy = ref(''), error = ref(''), notice = ref(''), display = ref<'list' | 'cards'>('list')
 const manualButton = ref<BotButton | null>(null), pressUnknown = ref(false)
 const createdTask = ref<DownloadTask | null>(null)
 const waitSeconds = ref(5), timeoutSeconds = ref(120), observing = ref(false), previewReadPending = ref(false)
 const waitUnknown = ref(false), localTimedOut = ref(false), observedNow = ref(Date.now()), waitReceivedAt = ref(Date.now())
+const groupIntervalSeconds = ref(60)
+const validGroupInterval = computed(() => Number.isInteger(groupIntervalSeconds.value) && groupIntervalSeconds.value >= 1 && groupIntervalSeconds.value <= 300)
+const cooldownSeconds = ref(0)
+let cooldownTimer: ReturnType<typeof setTimeout> | undefined
 const autoPagination = ref(true), autoPaging = ref(false)
 let autoPageTimer: ReturnType<typeof setTimeout> | undefined
 let autoPaginationEpoch = 0
@@ -36,9 +41,11 @@ const inputLocked = computed(() => !!busy.value || !!createRequest.value || prep
 const browsingLocked = computed(() => inputLocked.value || autoPaging.value)
 const controls = computed(() => preview.value?.messages.find(message => message.id === preview.value?.controlMessageId)?.buttons ?? [])
 const recommendation = computed(() => controls.value.find(button => button.id === preview.value?.recommendedButtonId) ?? null)
+const manualControls = computed(() => preview.value?.paginationStatus === 'END' ? [] : controls.value.filter(button => button.supported && button.id !== recommendation.value?.id))
 const waitingExpired = computed(() => localTimedOut.value || !!preview.value?.wait?.timedOut)
 const waitSettingsValid = computed(() => validBotWaitSettings(waitSeconds.value, timeoutSeconds.value))
-const canPress = computed(() => ready.value && !inputLocked.value && !previewReadPending.value && !observing.value && !pressUnknown.value && !waitUnknown.value && !waitingExpired.value && waitSettingsValid.value && preview.value?.state === 'READY' && !createdTask.value)
+const canBrowsePage = computed(() => ready.value && !inputLocked.value && !previewReadPending.value && !observing.value && !pressUnknown.value && !waitUnknown.value && !waitingExpired.value && waitSettingsValid.value && preview.value?.state === 'READY' && !createdTask.value)
+const canPress = computed(() => canBrowsePage.value && !cooldownSeconds.value)
 const canContinueWait = computed(() => ready.value && !inputLocked.value && !previewReadPending.value && !observing.value && !waitUnknown.value && waitSettingsValid.value && !!preview.value && (preview.value.state !== 'READY' || pressUnknown.value || waitingExpired.value) && !createdTask.value)
 const remainingSeconds = computed(() => {
   const wait = preview.value?.wait
@@ -62,11 +69,16 @@ const downloadStatus = computed(() => busy.value === 'create' ? '正在创建下
   : busy.value === 'lookup' ? '正在核对创建结果…' : createdTask.value ? `下载任务已创建，共 ${createdTask.value.total} 个文件 · ${taskLabels[createdTask.value.state]}。`
   : createRequest.value && preparation.value?.state === 'PREPARING' ? `${creationFeedback.value ? creationFeedback.value + ' ' : ''}正在后台核对 ${createRequest.value.mediaKeys.length} 个媒体，完成后自动创建下载任务。${pollingCreation.value ? '' : ' 页面等待已停止，可核对原准备结果。'}`
   : createRequest.value ? `${creationFeedback.value || '创建结果尚未确认。'} 请点击“核对创建结果”确认原任务，不会重复提交。` : creationFeedback.value)
-const pageLabel = computed(() => !preview.value ? '' : preview.value.currentPage !== null ? `第 ${preview.value.currentPage}${preview.value.totalPages !== null ? ' / ' + preview.value.totalPages : ''} 页／组`
-  : preview.value.paginationStatus === 'END' ? '机器人已显示结束' : '分页位置尚未识别')
+const pageLabel = computed(() => {
+  const view = preview.value
+  if (!view) return ''
+  const position = view.currentPage === null ? '' : '第 ' + view.currentPage + (view.totalPages === null ? '' : ' / ' + view.totalPages) + ' 页／组'
+  if (view.paginationStatus === 'END') return position ? position + ' · 已到末页' : '已到末页'
+  return position || '分页位置未知'
+})
 const reviewingAutoPage = computed(() => autoPaging.value && observing.value && pressUnknown.value)
 const paginationNotice = computed(() => reviewingAutoPage.value
-  ? '翻页回执未确认，正在自动核对回复；确认翻页成功并稳定后会继续，不会重复点击当前按钮。' : preview.value?.warning)
+  ? '翻页回执待确认，正在自动核对回复。' : observing.value && preview.value?.state === 'WAITING' ? null : preview.value?.warning)
 const creationStage = computed(() => createdTask.value ? 'complete' : preview.value && (validSelection.value || !!createRequest.value) ? 'confirm' : preview.value ? 'preview' : 'parameters')
 watch(creationStage, value => emit('stage', value), { immediate: true, flush: 'sync' })
 watch(() => props.defaultDownloadDirectory, value => {
@@ -74,12 +86,13 @@ watch(() => props.defaultDownloadDirectory, value => {
 }, { immediate: true })
 watch([busy, createRequest, preparingCreate, autoPaging], () => emit('locked', autoPaging.value || ['press','wait','create'].includes(busy.value) || !!createRequest.value || preparingCreate.value), { flush: 'sync' })
 watch([() => props.authorized, () => props.accountId], () => {
+  recoveryRequest.value = ''
   pauseCreationPolling(); preparation.value = null; stopAutoPagination(); stopObservation(); generation++; busy.value = ''; preview.value = null; selected.value = []; manualButton.value = null
   createRequest.value = null; createdTask.value = null; pressUnknown.value = false; pressRevision = null; error.value = ''; notice.value = ''
   preparingCreate.value = false; creationRecheckRequired.value = false; creationFeedback.value = ''
   waitUnknown.value = false; waitRevision = null; localTimedOut.value = false
 })
-watch(source, () => { if (!busy.value && !createRequest.value && !preparingCreate.value) { stopAutoPagination(); stopObservation(); generation++; preview.value = null; selected.value = []; createdTask.value = null; manualButton.value = null; pressUnknown.value = false; pressRevision = null; waitUnknown.value = false; waitRevision = null; localTimedOut.value = false; creationRecheckRequired.value = false; creationFeedback.value = '' } })
+watch([source,recoveryRequest], () => { if (!busy.value && !createRequest.value && !preparingCreate.value) { stopAutoPagination(); stopObservation(); generation++; preview.value = null; selected.value = []; createdTask.value = null; manualButton.value = null; pressUnknown.value = false; pressRevision = null; waitUnknown.value = false; waitRevision = null; localTimedOut.value = false; creationRecheckRequired.value = false; creationFeedback.value = '' } })
 watch(() => props.available, value => { if (!value) { pauseCreationPolling(); stopAutoPagination('连接暂不可用，已停止自动翻页。'); stopObservation() } }, { flush: 'sync' })
 watch(() => props.active, value => { if (value === false) { pauseCreationPolling(); stopAutoPagination(); pauseObservationQueue() } }, { flush: 'sync' })
 const current = (ticket: number, account: string | null) => !disposed && generation === ticket && props.accountId === account && props.authorized
@@ -108,6 +121,7 @@ function apply(value: unknown, expectedId: string | null) {
   if (!validBotPreview(value) || expectedId !== null && value.id !== expectedId
     || expectedId !== null && preview.value?.id === expectedId && value.revision < preview.value.revision) throw new Error('机器人预览回执无法确认，请刷新消息核对。')
   preview.value = value; manualButton.value = null
+  updateCooldown(value)
   creationRecheckRequired.value = false; creationFeedback.value = ''
   observedNow.value = Date.now(); waitReceivedAt.value = observedNow.value
   const keys = new Set(value.media.map(media => media.key)); selected.value = selected.value.filter(key => keys.has(key))
@@ -115,6 +129,20 @@ function apply(value: unknown, expectedId: string | null) {
   if (waitRevision !== null && value.revision > waitRevision && (value.wait != null || value.state === 'READY')) { waitUnknown.value = false; waitRevision = null }
   if (value.state === 'READY' && !pressUnknown.value && !waitUnknown.value && !value.wait?.timedOut) localTimedOut.value = false
 }
+function updateCooldown(view: BotPreview) {
+  clearTimeout(cooldownTimer)
+  const deadline = Date.now() + (view.cooldownMs ?? 0)
+  function tick() {
+    cooldownSeconds.value = Math.max(0, Math.ceil((deadline - Date.now()) / 1000))
+    if (cooldownSeconds.value) cooldownTimer = setTimeout(tick, Math.min(1000, deadline - Date.now()))
+    else if (autoPaging.value) scheduleAutoPage()
+  }
+  if (view.cooldownMs && view.state === 'READY' && view.paginationStatus !== 'END') tick()
+  else cooldownSeconds.value = 0
+}
+watch(() => preview.value?.id, id => {
+  if (!id) { clearTimeout(cooldownTimer); cooldownSeconds.value = 0 }
+}, { flush: 'sync' })
 function pauseObservationQueue() { clearTimeout(observationTimer); clearTimeout(observationDeadlineTimer); observationTimer = undefined; observationDeadlineTimer = undefined; observing.value = false }
 function stopObservation() { pauseObservationQueue(); observationEpoch++ }
 function stopAutoPagination(message?: string) {
@@ -124,9 +152,9 @@ function stopAutoPagination(message?: string) {
   if (running && message) notice.value = message
 }
 function startAutoPagination() {
-  if (!canPress.value || props.active === false || autoPaging.value) return
+  if (!canBrowsePage.value || props.active === false || autoPaging.value) return
   autoVisited.clear(); autoPaging.value = true; manualButton.value = null; error.value = ''
-  notice.value = '正在自动采集后续页／组，采集完成后可选择媒体下载。'
+  notice.value = ''
   scheduleAutoPage()
 }
 function scheduleAutoPage() {
@@ -137,7 +165,7 @@ function scheduleAutoPage() {
   // Keep an acknowledged callback pending while serial GETs verify its stable reply.
   if (inputLocked.value || previewReadPending.value || observing.value) return
   if (pressUnknown.value) { stopAutoPagination('分页结果需要核对，已停止自动采集。'); return }
-  if (preview.value?.state !== 'READY') return
+  if (preview.value?.state !== 'READY' || cooldownSeconds.value) return
   if (preview.value.paginationStatus === 'END') { stopAutoPagination('已采集到最后一页／组，可以选择媒体后台下载。'); return }
   if (preview.value.paginationStatus !== 'MORE' || !recommendation.value || !waitSettingsValid.value) { stopAutoPagination('未识别到可靠的下一页，已停止自动采集，请核对分页按钮。'); return }
   const epoch = autoPaginationEpoch
@@ -148,8 +176,7 @@ function scheduleAutoPage() {
     const position = JSON.stringify([saved.controlMessageId, saved.currentPage, next.row, next.column, next.text,
       saved.messages.map(message => [message.id, message.text, message.media.map(media => [media.key, media.type, media.size, media.fileName])])])
     if (autoVisited.has(position)) { stopAutoPagination('分页位置没有变化，已停止自动采集，请刷新消息核对。'); return }
-    autoVisited.add(position)
-    void press(next, true)
+    void press(next, true, position)
   }, 0)
 }
 function expireObservation() { stopAutoPagination(); stopObservation(); localTimedOut.value = true; observedNow.value = Date.now(); notice.value = '等待已超时，请核对当前媒体；需要继续时点击“继续等待”，不会再次翻页。' }
@@ -210,7 +237,7 @@ async function observe(epoch: number) {
   }
 }
 async function open() {
-  if (!ready.value || browsingLocked.value || previewReadPending.value || !source.value.trim()) return
+  if (!ready.value || browsingLocked.value || previewReadPending.value || !source.value.trim() || !validGroupInterval.value) return
   stopAutoPagination(); stopObservation()
   const ticket = ++generation, account = props.accountId, input = source.value.trim(), autoEpoch = autoPaginationEpoch
   preview.value = null; selected.value = []; manualButton.value = null; createdTask.value = null
@@ -219,7 +246,7 @@ async function open() {
   busy.value = 'open'; error.value = ''; notice.value = ''
   let accepted = false
   try {
-    const value = await api<unknown>(base + '/preview', { method: 'POST', body: { source: input }, timeout: 60000 })
+    const value = await api<unknown>(base + '/preview', { method: 'POST', body: { source: input, ...(groupIntervalSeconds.value !== 60 ? { groupIntervalSeconds: groupIntervalSeconds.value } : {}), ...(recoveryRequest.value.trim() ? { recoveryRequest: recoveryRequest.value.trim() } : {}) }, timeout: 60000 })
     if (!current(ticket, account)) return
     apply(value, null); selected.value = []; createdTask.value = null; pressUnknown.value = false; pressRevision = null; waitUnknown.value = false; waitRevision = null; localTimedOut.value = false
     accepted = true
@@ -263,7 +290,7 @@ function chooseButton(button: BotButton) {
   if (autoPaging.value || !canPress.value || !button.supported) return
   manualButton.value = button
 }
-async function press(button: BotButton, automatic = false) {
+async function press(button: BotButton, automatic = false, position?: string) {
   const saved = preview.value
   if (!saved || autoPaging.value && !automatic || !canPress.value || !button.supported || !controls.value.some(value => value.id === button.id)) return
   let operationId: string
@@ -276,7 +303,11 @@ async function press(button: BotButton, automatic = false) {
     const value = await api<unknown>(base + '/preview/' + saved.id + '/press', { method: 'POST', body: { operationId, revision: saved.revision, buttonId: button.id, waitSeconds: waitSeconds.value, timeoutSeconds: timeoutSeconds.value }, timeout: 60000 })
     if (!current(ticket, account)) return
     apply(value, saved.id); pressUnknown.value = preview.value?.state === 'NEEDS_REVIEW'
-    notice.value = preview.value?.state === 'READY' ? '已读取翻页后的消息，请核对媒体。' : '翻页请求已提交，正在等待回复稳定；不会自动重复点击。'
+    if (preview.value?.state === 'READY' && cooldownSeconds.value) {
+      pressUnknown.value = false; pressRevision = null
+      return
+    }
+    if (position) autoVisited.add(position)
   } catch (cause) {
     if (current(ticket, account)) { stopAutoPagination(); pressUnknown.value = true; failed(cause, '翻页结果尚未确认。'); error.value += ' 请刷新消息核对，不会自动重复翻页。' }
   } finally { if (current(ticket, account)) { busy.value = ''; startObservation(); scheduleAutoPage() } }
@@ -433,33 +464,62 @@ function viewTasks() {
   if (autoPaging.value) stopAutoPagination('已停止自动采集。')
   emit('tasks', 'download')
 }
-onBeforeUnmount(() => { pauseCreationPolling(); stopAutoPagination(); stopObservation(); disposed = true; generation++ })
+onBeforeUnmount(() => { clearTimeout(cooldownTimer); pauseCreationPolling(); stopAutoPagination(); stopObservation(); disposed = true; generation++ })
 </script>
 
 <template>
   <section class="bot-download" aria-label="机器人下载">
-    <p class="bot-help">在 Telegram 打开要下载的页／组，再点击“读取当前页／组”。可从任意页开始，也可手动翻页后重新读取；后续分页只追加本次媒体。默认自动翻页采集至末页；采集不等待文件下载；采集时保留可用的原文件引用，选中后在后台下载。读取和下载不设媒体数量上限。</p>
-    <div class="bot-source"><label>机器人用户名或会话 ID<input v-model="source" class="input" :disabled="browsingLocked" placeholder="@example_bot 或 https://t.me/example_bot" maxlength="2048" autocomplete="off" @keydown.enter.prevent="open" /></label><button type="button" class="btn primary" :disabled="!ready || browsingLocked || previewReadPending || !source.trim()" @click="open">{{ busy === 'open' ? '读取中…' : '读取当前页／组' }}</button></div>
+    <div class="bot-source-panel">
+    <p v-if="!preview" class="bot-help">先在 Telegram 打开机器人发来的目标页或组。</p>
+    <div class="bot-source"><label>原资源链接或机器人用户名<input v-model="source" class="input" :disabled="browsingLocked" placeholder="机器人资源链接或 @用户名" maxlength="2048" autocomplete="off" @keydown.enter.prevent="open" /></label><button type="button" class="btn primary" :disabled="!ready || browsingLocked || previewReadPending || !source.trim() || !validGroupInterval" @click="open">{{ busy === 'open' ? '读取中…' : '读取当前页／组' }}</button></div>
     <label class="bot-auto-option"><input v-model="autoPagination" type="checkbox" :disabled="browsingLocked" />自动翻页采集至末页</label>
-    <details class="bot-advanced"><summary>高级等待设置</summary><div class="bot-wait-settings"><label>回复稳定等待（秒）<input v-model.number="waitSeconds" class="input" type="number" min="2" max="60" step="1" :disabled="!ready || browsingLocked || observing || previewReadPending" /></label><label>最长等待（秒）<input v-model.number="timeoutSeconds" class="input" type="number" min="15" max="300" step="1" :disabled="!ready || browsingLocked || observing || previewReadPending" /></label></div></details>
-    <p v-if="!waitSettingsValid" class="notice warning" role="status">稳定等待为 2～60 秒；最长等待为 15～300 秒，且不少于稳定等待的两倍。</p>
+    <details class="bot-disclosure bot-advanced">
+      <summary>高级等待设置</summary>
+      <div class="bot-wait-settings">
+        <label>分组翻页间隔（秒）
+          <input v-model.number="groupIntervalSeconds" class="input" type="number" min="1" max="300" step="1" :disabled="browsingLocked" aria-describedby="bot-group-interval-help" />
+          <small id="bot-group-interval-help">仅限“下一组（2/14）”，读取时生效。</small>
+        </label>
+        <label>回复稳定等待（秒）
+          <input v-model.number="waitSeconds" class="input" type="number" min="2" max="60" step="1" :disabled="!ready || browsingLocked || observing || previewReadPending" aria-describedby="bot-quiet-help" />
+          <small id="bot-quiet-help">最后一条回复后，需连续多久没有变化。</small>
+        </label>
+        <label>最长等待（秒）
+          <input v-model.number="timeoutSeconds" class="input" type="number" min="15" max="300" step="1" :disabled="!ready || browsingLocked || observing || previewReadPending" aria-describedby="bot-timeout-help" />
+          <small id="bot-timeout-help">每次翻页的回复时限，超时暂停采集。</small>
+        </label>
+      </div>
+    </details>
+    <details class="bot-disclosure bot-manual">
+      <summary>自动恢复入口（选填）</summary>
+      <label class="bot-field">原资源链接或完整口令
+        <input v-model="recoveryRequest" class="input" :disabled="browsingLocked" placeholder="含 start 参数的链接，或 /start 资源编号" maxlength="4096" autocomplete="off" />
+      </label>
+      <p class="bot-help">用于原文件失效时重新获取。原链接含 start 参数时会自动保存。</p>
+    </details>
+    </div>
+    <p v-if="!validGroupInterval" class="notice warning">分组翻页间隔应为 1～300 秒。</p>
+    <p v-if="!waitSettingsValid" class="notice warning" role="status">稳定等待为 2～60 秒。最长等待为 15～300 秒，且至少是稳定等待的两倍。</p>
     <p v-if="!authorized" class="notice warning">请先在设置中连接 Telegram。</p>
     <div v-if="error" class="notice warning" role="alert">{{ error }}</div><p v-if="notice" class="bot-notice" role="status">{{ notice }}</p>
     <template v-if="preview">
-      <header class="bot-preview-heading"><div><strong>{{ preview.bot.title }}</strong><span>{{ pageLabel }}</span></div><button type="button" class="btn" :disabled="!ready || browsingLocked || previewReadPending || !!createdTask" @click="read('refresh')"><AppIcon name="refresh" />{{ busy === 'refresh' ? '读取中…' : '刷新消息' }}</button></header>
-      <div class="bot-auto-status" role="status"><template v-if="autoPaging"><span>正在自动采集 · 已读取 {{ visibleMedia.length }} 个媒体</span><button type="button" class="btn" @click="stopAutoPagination('已停止自动采集，当前页回复仍会读取完成，可下载已读取的媒体。')">停止自动采集</button></template><button v-else-if="preview.paginationStatus !== 'END' && !createdTask" type="button" class="btn primary" :disabled="!canPress" @click="startAutoPagination">自动采集后续页／组</button></div>
+      <div class="bot-session">
+      <header class="bot-preview-heading"><div><strong>{{ preview.bot.title }}</strong><span class="status-pill">{{ pageLabel }}</span></div><button type="button" class="btn" :disabled="!ready || browsingLocked || previewReadPending || !!createdTask" @click="read('refresh')"><AppIcon name="refresh" />{{ busy === 'refresh' ? '读取中…' : '刷新消息' }}</button></header>
+      <div class="bot-auto-status" role="status"><template v-if="autoPaging"><strong>正在自动采集</strong><button type="button" class="btn" @click="stopAutoPagination('已停止自动采集。')">停止自动采集</button></template><button v-else-if="preview.paginationStatus !== 'END' && !createdTask" type="button" class="btn" :disabled="!canBrowsePage" @click="startAutoPagination">自动采集后续页／组</button></div>
+      <p v-if="cooldownSeconds" class="bot-help"><AppIcon name="clock" />{{ cooldownSeconds }} 秒后可翻页</p>
       <p v-if="paginationNotice" :class="['notice', { warning: !reviewingAutoPage }]" role="status">{{ paginationNotice }}</p>
-      <div v-if="preview.state !== 'READY' || pressUnknown || waitUnknown || waitingExpired" class="bot-wait-status" role="status"><div><strong v-if="waitingExpired">已达到最长等待时间</strong><strong v-else-if="waitUnknown">继续等待的结果待核对，请刷新消息</strong><strong v-else-if="observing">等待回复稳定 · 最多剩余 {{ remainingSeconds }} 秒</strong><strong v-else>自动观察已停止</strong><small>{{ preview.wait?.progressObserved ? '已观察到回复变化，等待本批消息稳定。' : '尚未确认本批回复已稳定。' }} 不会再次点击分页按钮。</small></div><button v-if="observing" type="button" class="btn" @click="stopWaiting">停止等待</button><button v-else type="button" class="btn" :disabled="!canContinueWait" @click="continueWait">{{ busy === 'wait' ? '提交中…' : '继续等待' }}</button></div>
-      <p v-if="preview.controlMessageId" class="bot-control-text">{{ preview.messages.find(message => message.id === preview!.controlMessageId)?.text }}</p>
-      <div class="bot-buttons"><button v-if="recommendation" type="button" class="btn primary bot-next" :disabled="!canPress || autoPaging" @click="press(recommendation)">{{ busy === 'press' ? '翻页中…' : '下一页／组：' + recommendation.text }}</button><span v-if="preview.paginationStatus === 'END'" class="bot-end">机器人已显示最后一页／组</span><span v-else-if="preview.paginationStatus === 'UNKNOWN'" class="bot-help">未识别到可靠的下一页，可在下方手动选择分页按钮。</span></div>
-      <details v-if="controls.length" class="bot-manual"><summary>手动选择其他分页按钮</summary><div class="bot-buttons"><button v-for="button in controls" :key="button.id" type="button" class="btn" :disabled="!canPress || autoPaging || !button.supported" @click="chooseButton(button)">{{ button.text }}</button></div><p class="bot-help">仅选择翻页按钮。链接、广告、付款及不支持的按钮不会执行。</p></details>
+      <div v-if="preview.state !== 'READY' || pressUnknown || waitUnknown || waitingExpired" class="bot-wait-status" role="status"><strong v-if="waitingExpired">等待回复超时</strong><strong v-else-if="waitUnknown">请刷新消息核对等待状态</strong><strong v-else-if="observing">等待回复稳定 · 最多剩余 {{ remainingSeconds }} 秒</strong><strong v-else>已停止等待回复</strong><button v-if="observing" type="button" class="btn" @click="stopWaiting">停止等待</button><button v-else type="button" class="btn" :disabled="!canContinueWait" @click="continueWait">{{ busy === 'wait' ? '提交中…' : '继续等待' }}</button></div>
+      <div v-if="recommendation" v-show="!autoPaging" class="bot-buttons"><button type="button" class="btn primary bot-next" :disabled="!canPress || autoPaging" @click="press(recommendation)">{{ busy === 'press' ? '翻页中…' : '下一页／组：' + recommendation.text }}</button></div>
+      <details v-if="manualControls.length" v-show="!autoPaging" class="bot-disclosure bot-manual"><summary>其他分页按钮</summary><div class="bot-buttons"><button v-for="button in manualControls" :key="button.id" type="button" class="btn" :disabled="!canPress || autoPaging" @click="chooseButton(button)">{{ button.text }}</button></div></details>
       <div v-if="manualButton" class="bot-confirm" role="group" aria-label="确认分页按钮"><p>将点击“{{ manualButton.text }}”。请确认这是你要使用的分页按钮。</p><button type="button" class="btn primary" :disabled="!canPress || autoPaging" @click="press(manualButton)">确认点击</button><button type="button" class="btn" @click="manualButton=null">取消</button></div>
-      <details class="bot-messages"><summary>本次资源消息（{{ preview.messages.length }}）</summary><article v-for="message in preview.messages" :key="message.id"><p>{{ message.text || '媒体消息' }}</p><small>{{ message.media.length }} 个媒体</small></article></details>
-      <div class="bot-media-toolbar"><div><strong>已读取 {{ visibleMedia.length }} 个媒体</strong><span class="bot-selection-count" aria-live="polite">已选 {{ selected.length }} 个</span></div><div class="bot-view-switch" role="group" aria-label="机器人媒体显示方式"><button type="button" :class="{selected:display==='list'}" :aria-pressed="display==='list'" @click="display='list'">列表</button><button type="button" :class="{selected:display==='cards'}" :aria-pressed="display==='cards'" @click="display='cards'">卡片</button></div></div>
+      <details v-if="preview.messages.length" class="bot-disclosure bot-messages"><summary>机器人回复（{{ preview.messages.length }}）</summary><article v-for="message in preview.messages" :key="message.id"><p>{{ message.text || '媒体消息' }}</p><small v-if="message.media.length">{{ message.media.length }} 个媒体</small></article></details>
+      </div>
+      <div class="bot-media-toolbar"><div><strong>已读取 {{ visibleMedia.length }} 个媒体</strong><span class="bot-selection-count" aria-live="polite">已选 {{ selected.length }} 个</span></div><div class="segmented bot-view-switch" role="group" aria-label="机器人媒体显示方式"><button type="button" :class="{selected:display==='list'}" :aria-pressed="display==='list'" @click="display='list'">列表</button><button type="button" :class="{selected:display==='cards'}" :aria-pressed="display==='cards'" @click="display='cards'">卡片</button></div></div>
       <button v-if="selectable.length" type="button" class="btn bot-select-all" :disabled="inputLocked || !!createdTask" @click="selectAll">{{ allSelected ? '取消全选' : '全选媒体' }}</button>
       <div :class="['bot-media',display]"><label v-for="media in visibleMedia" :key="media.key" class="bot-media-item"><input type="checkbox" :checked="selectedKeys.has(media.key)" :disabled="inputLocked || !!createdTask || media.size<=0" @change="select(media.key)" /><span class="bot-media-icon"><AppIcon :name="media.type==='PHOTO'?'photo':media.type==='VIDEO'?'video':media.type==='AUDIO'?'audio':'file'" /></span><span class="bot-media-info"><strong>{{ media.fileName }}</strong><small>{{ botMediaNames[media.type] }} · {{ formatMediaBytes(media.size) }}</small><span v-if="media.caption">{{ media.caption }}</span></span></label></div>
-      <p v-if="!visibleMedia.length" class="bot-help">当前页／组还没有可下载媒体，请在 Telegram 打开目标页／组后重新读取。</p>
+      <p v-if="!visibleMedia.length" class="bot-help">当前页／组没有可下载媒体。</p>
       <label class="bot-directory">保存目录<input v-model="targetDirectory" class="input" :disabled="inputLocked || !!createdTask" placeholder="例如 D:\TelegramDownloads" autocomplete="off" /></label>
+      <p v-if="preview.recoveryAvailable === false" class="bot-help" role="status">尚未识别资源口令。若原文件失效，可在任务详情补填。</p>
     </template>
     <Teleport :disabled="!actionTarget" :to="actionTarget || 'body'" defer><div v-if="preview || downloadStatus" class="bot-download-footer">
       <p v-if="creationHint && !downloadStatus" class="bot-help" role="status">{{ creationHint }}</p>
@@ -470,9 +530,61 @@ onBeforeUnmount(() => { pauseCreationPolling(); stopAutoPagination(); stopObserv
 </template>
 
 <style scoped>
-.bot-auto-option input{accent-color:#2782c7}.bot-auto-status{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin:12px 0;color:#325f83}.bot-auto-status:empty{display:none}.bot-auto-status .btn{font-size:13px}
-.bot-wait-settings{display:grid;grid-template-columns:repeat(2,minmax(0,170px));gap:16px}.bot-wait-settings label{margin:8px 0!important}.bot-wait-status{display:flex;align-items:center;justify-content:space-between;gap:12px;background:#f2f7fb;border:1px solid #deebf5;border-radius:6px;padding:12px;margin:14px 0}.bot-wait-status strong,.bot-wait-status small{display:block;font-size:13px;line-height:1.9;overflow-wrap:anywhere}.bot-wait-status strong{font-weight:500;color:#547b97}.bot-wait-status small{font-size:12px;color:#627d90}.bot-wait-status .btn{flex-shrink:0;font-size:12px}@media(max-width:420px){.bot-wait-settings{gap:10px}.bot-wait-status{align-items:stretch;flex-direction:column}.bot-wait-status .btn{align-self:flex-end}}
-.bot-download{min-width:0;font-size:13px;color:#66859c}.bot-help,.bot-notice{font-size:13px;line-height:1.9;margin:10px 0;color:#627d90}.bot-notice{color:#548671}.bot-source{display:flex;align-items:end;gap:12px}.bot-source>label{flex:1;min-width:0}.bot-download label:not(.bot-media-item){display:flex;flex-direction:column;gap:8px;font-size:13px;margin:15px 0}.bot-download .input{width:100%;min-width:0}.bot-source>.btn{flex-shrink:0;margin-bottom:15px}.bot-preview-heading,.bot-media-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:22px 0 14px}.bot-preview-heading>div,.bot-media-toolbar>div:first-child{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.bot-preview-heading span,.bot-media-toolbar span{font-size:13px;color:#627d90}.bot-control-text{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.9;padding:14px;background:#f4f8fb;border-radius:6px}.bot-buttons,.bot-download-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:12px 0}.bot-buttons .btn{font-size:13px}.bot-manual,.bot-messages{margin:16px 0;font-size:13px;color:#819aab}.bot-manual>summary,.bot-messages>summary{cursor:pointer}.bot-confirm{padding:14px;border:1px solid #dce8f2;border-radius:6px;background:#f6faff}.bot-confirm p{margin-top:0;overflow-wrap:anywhere}.bot-confirm .btn{margin-right:8px}.bot-end{font-size:13px;color:#588a70}.bot-messages article{border-bottom:1px solid #e5edf4;padding:10px 0}.bot-messages article p{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.9;margin:0}.bot-messages small{display:block;color:#99adba;margin-top:5px}.bot-view-switch{display:flex;gap:4px}.bot-view-switch button{padding:6px 10px;background:white;border:1px solid #d8e4ee;border-radius:5px;color:#7b97ab;font-size:13px}.bot-view-switch button.selected{color:#2079ba;background:#edf6fd}.bot-select-all{font-size:13px;margin-bottom:12px}.bot-media{border:1px solid #e0e9f0;border-radius:7px;overflow:hidden;background:#fff}.bot-media-item{display:flex;align-items:center;gap:12px;padding:14px;border-bottom:1px solid #e7eef4;min-width:0;cursor:pointer}.bot-media-item:last-child{border-bottom:0}.bot-media-item>input{accent-color:#2782c7;flex-shrink:0}.bot-media-icon{display:flex;align-items:center;justify-content:center;background:#eff6fa;color:#88a7ba;width:48px;height:48px;border-radius:5px;flex-shrink:0}.bot-media-icon .icon{width:22px;height:22px}.bot-media-info{min-width:0;display:flex;flex-direction:column;gap:5px;overflow-wrap:anywhere}.bot-media-info strong{font-weight:500;font-size:14px;color:#486b84}.bot-media-info small,.bot-media-info>span{font-size:12px;line-height:1.8;color:#627d90;white-space:pre-wrap}.bot-media.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));border:0;gap:12px;background:transparent;overflow:visible}.bot-media.cards .bot-media-item{border:1px solid #dfe8f0;border-radius:7px;background:white;align-items:flex-start;flex-wrap:wrap}.bot-media.cards .bot-media-info{flex-basis:100%}.bot-download .notice{overflow-wrap:anywhere;line-height:1.9}@media(max-width:600px){.bot-source{align-items:stretch;flex-direction:column;gap:0}.bot-source>.btn{align-self:flex-end}.bot-preview-heading,.bot-media-toolbar{align-items:flex-start;flex-wrap:wrap}.bot-media.cards{grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}.bot-media-item{gap:8px;padding:11px}.bot-media-icon{width:36px;height:36px}}
-.bot-advanced{margin:12px 0;color:#627d90;font-size:13px}.bot-advanced>summary{cursor:pointer;line-height:1.8}.bot-wait-status strong{font-size:14px;font-weight:600;color:#325f83}.bot-preview-heading strong,.bot-media-toolbar strong{font-size:14px;color:#325f83}.bot-media-toolbar .bot-selection-count{font-size:14px;font-weight:600;color:#176da8;background:#edf6fd;padding:5px 10px;border-radius:5px}.bot-buttons .bot-next{font-size:14px;font-weight:600;min-height:40px}.bot-download-footer{font-size:13px}.bot-download-footer .notice{overflow-wrap:anywhere;line-height:1.9}.bot-download-actions .btn{font-size:13px}
-.bot-download label.bot-auto-option{display:flex;flex-direction:row;align-items:center;gap:8px}
+.bot-download { min-width: 0; }
+.bot-source-panel, .bot-session { padding: 16px; margin-bottom: 14px; border: 1px solid var(--line); border-radius: var(--radius); }
+.bot-source-panel { background: var(--surface-subtle); }
+.bot-source { display: flex; align-items: flex-end; gap: 8px; }
+.bot-source > label { flex: 1; min-width: 0; }
+.bot-source > .btn { min-height: max(42px, var(--control-height)); flex: none; }
+.bot-source > label, .bot-field, .bot-directory, .bot-wait-settings label { display: grid; gap: 6px; font-size: var(--text-sm); font-weight: 650; }
+.bot-field, .bot-directory { margin-top: 12px; }
+.bot-help, .bot-notice { color: var(--muted); font-size: var(--text-sm); margin: 8px 0; }
+.bot-help .icon { display: inline-block; vertical-align: text-bottom; width: 15px; height: 15px; margin-right: 5px; }
+.bot-notice { color: var(--success); }
+.bot-auto-option { display: flex; align-items: center; gap: 8px; width: fit-content; margin: 12px 0; cursor: pointer; }
+.bot-auto-option input, .bot-media-item input { width: 16px; height: 16px; margin: 0; flex: none; }
+.bot-disclosure { margin-top: 10px; font-size: var(--text-sm); }
+.bot-disclosure > summary { width: fit-content; color: var(--accent); font-weight: 600; }
+.bot-wait-settings { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 10px; align-items: start; }
+.bot-wait-settings small { display: block; color: var(--muted); font-size: var(--text-xs); font-weight: 400; }
+.bot-preview-heading, .bot-auto-status, .bot-wait-status, .bot-media-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
+.bot-preview-heading > div, .bot-media-toolbar > div:first-child { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.bot-preview-heading strong, .bot-media-toolbar strong { color: var(--ink); font-size: 16px; overflow-wrap: anywhere; }
+.bot-preview-heading span, .bot-selection-count { color: var(--muted); font-size: var(--text-sm); }
+.bot-auto-status { justify-content: flex-start; margin-top: 10px; }
+.bot-auto-status:empty { display: none; }
+.bot-auto-status > strong { color: var(--accent); font-size: var(--text-sm); }
+.bot-wait-status { padding: 9px 12px; margin-top: 10px; border-radius: var(--control-radius); background: var(--accent-wash); font-size: var(--text-sm); }
+.bot-session .notice { margin: 10px 0; }
+.bot-buttons, .bot-download-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.bot-buttons .btn { max-width: 100%; overflow-wrap: anywhere; }
+.bot-confirm { padding: 12px; margin-top: 8px; border-radius: var(--control-radius); background: var(--surface-subtle); }
+.bot-confirm p { margin-bottom: 7px; overflow-wrap: anywhere; }
+.bot-confirm .btn { margin-right: 8px; }
+.bot-messages article { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.bot-messages article p, .bot-media-info > span { white-space: pre-wrap; overflow-wrap: anywhere; }
+.bot-messages small { color: var(--muted); }
+.bot-media-toolbar { margin: 18px 0 10px; }
+.bot-select-all { margin-bottom: 10px; }
+.bot-media { border: 1px solid var(--line); border-radius: var(--control-radius); }
+.bot-media:empty { display: none; }
+.bot-media-item { display: flex; align-items: center; gap: 10px; padding: 10px 12px; min-width: 0; cursor: pointer; }
+.bot-media-item + .bot-media-item { border-top: 1px solid var(--line); }
+.bot-media-item:hover { background: var(--surface-subtle); }
+.bot-media-item:has(input:checked) { background: var(--accent-wash); }
+.bot-media-icon { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: var(--control-radius); background: var(--surface-subtle); color: var(--accent); }
+.bot-media-info { min-width: 0; display: grid; overflow-wrap: anywhere; }
+.bot-media-info small, .bot-media-info > span { font-size: var(--text-xs); color: var(--muted); }
+.bot-media.cards { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(min(160px, 100%), 1fr)); border: 0; }
+.bot-media.cards .bot-media-item { align-items: flex-start; flex-wrap: wrap; border: 1px solid var(--line); border-radius: var(--control-radius); }
+.bot-media.cards .bot-media-info { flex-basis: 100%; }
+.bot-download-footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
+.bot-download-footer .notice, .bot-download-footer .bot-help { margin: 0; }
+.bot-download-actions { margin: 0 0 0 auto; justify-content: flex-end; }
+@media (max-width: 560px) {
+  .bot-source { flex-wrap: wrap; }
+  .bot-source > label { flex-basis: 100%; }
+  .bot-wait-settings { grid-template-columns: minmax(0, 1fr); }
+  .bot-source-panel, .bot-session { padding: 12px; }
+}
 </style>

@@ -20,6 +20,9 @@ public class TelegramService {
     public record Status(boolean nativeLoaded, String nativeVersion, String authState, String connectionState,
                          String userId, String displayName, String error, String authHint, AuthCodeDelivery.View codeDelivery) {}
     public record ProxyResult(String level, String message, long milliseconds) {}
+    public static final class ProxySwitchUnconfirmed extends IllegalStateException{
+        public ProxySwitchUnconfirmed(){super("代理切换未完成，设置未保存，旧代理回退未确认；请检查当前连接后重试");}
+    }
     private final SettingsService settings;
     private final SystemProxyResolver systemProxy = new SystemProxyResolver();
     private final AppPaths paths;
@@ -36,6 +39,8 @@ public class TelegramService {
     private volatile boolean connecting, stopping;
     private boolean parametersConfigured;
     private ConnectionConfig connection;
+    private boolean proxyStateUnconfirmed;
+    private volatile String proxyWarning;
     interface SendUpdateListener { void accept(String account,long generation,TdApi.Update update); }
     private final java.util.concurrent.CopyOnWriteArrayList<SendUpdateListener> sendListeners = new java.util.concurrent.CopyOnWriteArrayList<>();
     AutoCloseable observeSends(SendUpdateListener listener) { sendListeners.add(listener); return () -> sendListeners.remove(listener); }
@@ -66,6 +71,7 @@ public class TelegramService {
     private void newClient() {
         TelegramClient fresh = factory.createClient();
         synchronized (sessionLock) { client = fresh; clientGeneration++; }
+        proxyStateUnconfirmed=false;proxyWarning=null;
         final long freshGeneration = sessionGeneration();
         closed = new CompletableFuture<>(); parametersConfigured = false;
         fresh.initialize((UpdatesHandler) updates -> updates.forEach(update -> {
@@ -88,7 +94,7 @@ public class TelegramService {
         if (commands.isShutdown()) return;
         try { commands.execute(action); } catch (RejectedExecutionException ignored) { error = "Telegram 状态队列繁忙，请断开后重试"; }
     }
-    public Status status() { return new Status(nativeLoaded, nativeVersion, authState, connectionState, userId, displayName, error, authHint, codeDelivery.view()); }
+    public Status status() { return new Status(nativeLoaded, nativeVersion, authState, connectionState, userId, displayName, proxyWarning==null?error:proxyWarning, authHint, codeDelivery.view()); }
     public boolean isActive() { return connecting || authState.equals("CLOSING"); }
     public String accountId() {
         if (stopping || !connecting || !"READY".equals(authState) || userId == null) throw new IllegalArgumentException("请先连接 Telegram 并完成账号授权");
@@ -100,12 +106,16 @@ public class TelegramService {
     public long sessionGeneration() { synchronized (sessionLock) { return clientGeneration; } }
     /** Bind file operations to the captured client; an old cleanup can never target a new session. */
     <R extends TdApi.Object> CompletableFuture<R> readInSession(long generation, TdApi.Function<R> query) {
+        return readInSession(generation,query,()->{});
+    }
+    <R extends TdApi.Object> CompletableFuture<R> readInSession(long generation,TdApi.Function<R> query,Runnable beforeNative){
         TelegramClient target;
         synchronized (sessionLock) {
             accountId();
             if (generation != clientGeneration) throw new IllegalArgumentException("Telegram会话已变化，请重试");
             target = client;
         }
+        beforeNative.run();
         return target.sendAsync(query).orTimeout(15, TimeUnit.SECONDS);
     }
     /** A final download receipt can outlive metadata requests, but never its account or native client. */
@@ -129,6 +139,65 @@ public class TelegramService {
         if (stopping) throw new IllegalStateException("后台正在退出");
         try { return CompletableFuture.supplyAsync(action, commands); }
         catch (RejectedExecutionException e) { throw new IllegalStateException("操作队列繁忙，请稍后重试"); }
+    }
+    /** Connection settings share the command lane with connect/auth/disconnect. */
+    public CompletableFuture<SettingsService.SettingsView> saveSettings(SettingsService.SettingsUpdate update){return saveSettings(update,()->true);}
+    public CompletableFuture<SettingsService.SettingsView> saveSettings(SettingsService.SettingsUpdate update,java.util.function.BooleanSupplier requestActive){
+        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(55);
+        Runnable current=()->{
+            if(stopping)throw new IllegalStateException("后台正在退出，设置未保存");
+            if(System.nanoTime()-deadline>=0||!requestActive.getAsBoolean())throw new IllegalStateException("保存等待已结束，设置未保存，请刷新后重试");
+        };
+        return submit(()->{
+        current.run();
+        var prepared=settings.prepare(update);
+        current.run();
+        if(!isActive())return settings.commit(prepared);
+        if("CLOSING".equals(authState)||!parametersConfigured||connection==null)
+            throw new IllegalArgumentException("Telegram 正在切换连接，请稍后保存代理设置");
+        var desired=prepared.credentials();var previous=connection;
+        if(desired.apiId()!=previous.apiId()||!java.util.Objects.equals(desired.apiHash(),previous.apiHash()))
+            throw new IllegalArgumentException("修改 API ID 或 API Hash 需要先断开 Telegram；仅修改代理无需断开");
+        var resolved=systemProxy.resolve(desired.proxy());
+        if(!proxyStateUnconfirmed&&resolved.equals(previous.proxy()))return settings.commit(prepared);
+        TelegramClient target=client;long generation=sessionGeneration();
+        if(!"DIRECT".equals(resolved.type()))try{
+            await(target.sendAsync(new TdApi.TestProxy(proxy(resolved),2,8)));
+        }catch(RuntimeException failure){
+            throw new IllegalArgumentException("新代理连接检查未通过，当前代理与保存设置未变；请检查地址、端口和认证");
+        }
+        checkProxyClient(target,generation);
+        current.run();
+        try{
+            applyProxy(target,resolved);
+            checkProxyClient(target,generation);
+            current.run();
+            var saved=settings.commit(prepared);
+            connection=new ConnectionConfig(desired.apiId(),desired.apiHash(),resolved);
+            proxyStateUnconfirmed=false;proxyWarning=null;
+            return saved;
+        }catch(RuntimeException failure){
+            boolean restored=false;
+            try{checkProxyClient(target,generation);applyProxy(target,previous.proxy());restored=true;}
+            catch(RuntimeException unconfirmed){/* A failed rollback must never be presented as a restored connection. */}
+            if(!restored){
+                proxyStateUnconfirmed=true;
+                proxyWarning="代理切换结果未确认，请重新保存代理设置或断开后连接";
+                throw new ProxySwitchUnconfirmed();
+            }
+            proxyStateUnconfirmed=false;proxyWarning=null;
+            throw new IllegalArgumentException("代理切换或保存未完成，已恢复原代理配置，设置未保存；请检查后重试");
+        }
+    });}
+    private void checkProxyClient(TelegramClient expected,long generation){
+        synchronized(sessionLock){
+            if(stopping||client!=expected||clientGeneration!=generation||!connecting||closed.isDone()||"CLOSING".equals(authState))
+                throw new IllegalStateException("Telegram 连接状态已变化，代理设置未保存，请稍后重试");
+        }
+    }
+    private void applyProxy(TelegramClient target,ProxyConfig configured){
+        if("DIRECT".equals(configured.type()))await(target.sendAsync(new TdApi.DisableProxy()));
+        else await(target.sendAsync(new TdApi.AddProxy(proxy(configured),true,"Telegram resource workbench")));
     }
     public CompletableFuture<Status> connect() { return submit(() -> {
         if (connecting) return status();

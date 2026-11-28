@@ -50,13 +50,17 @@ public final class DownloadFileReader {
         public boolean referenceRejected(){return referenceRejected;}
     }
     /** Only failures that can safely retry the same frozen download carry this type. */
-    public static final class TemporarilyUnavailable extends IllegalArgumentException {
+    public static class TemporarilyUnavailable extends IllegalArgumentException {
         private final long minimumDelayMillis;
         public TemporarilyUnavailable(String message) { this(message, 0); }
         public TemporarilyUnavailable(String message, long minimumDelayMillis) {
             super(message); this.minimumDelayMillis = Math.max(0, minimumDelayMillis);
         }
         public long minimumDelayMillis() { return minimumDelayMillis; }
+    }
+    public static final class SourceRefreshRequired extends TemporarilyUnavailable {
+        public SourceRefreshRequired(){super("原消息暂不可读取，需要重新获取机器人资源引用后继续；已保存文件断点");}
+        public SourceRefreshRequired(String message){super(message);}
     }
     private record Source(long chatId,long messageId,long botId,boolean bot,boolean main) { }
     public List<FrozenFile> freeze(Post post, List<Media> selected, long session) {
@@ -181,6 +185,7 @@ public final class DownloadFileReader {
         }catch(TemporarilyUnavailable failure){throw failure;}
         catch(IllegalArgumentException failure){
             check(post.accountId(),session);
+            if(failure instanceof MessageUnavailable)throw new SourceRefreshRequired();
             if(referenceFailure instanceof FileReferenceExpired)throw referenceFailure;
             throw sourceFailure(expected.media(),"已读取的文件引用暂不可用，原消息也未能刷新，请重新让机器人发送该文件后重试");
         }
@@ -209,8 +214,9 @@ public final class DownloadFileReader {
     }
     private void verifyChat(Post post,Source source,long session,long deadline){
         var chat = call(post.accountId(), session, new TdApi.GetChat(source.chatId()), deadline);
-        if (chat == null || chat.id != source.chatId() || chat.hasProtectedContent) throw new IllegalArgumentException("来源不可访问或限制保存内容");
+        if (chat == null || chat.id != source.chatId()) throw new IllegalArgumentException("来源不可读取或会话身份已变化，请重新预览");
         if (source.bot()) {
+            if (chat.hasProtectedContent) throw new IllegalArgumentException("机器人私聊限制保存内容");
             if (!(chat.type instanceof TdApi.ChatTypePrivate type) || type.userId != source.botId()) throw new IllegalArgumentException("机器人下载来源不是原私聊");
             var user = call(post.accountId(), session, new TdApi.GetUser(source.botId()), deadline);
             if (user == null || user.id != source.botId() || !(user.type instanceof TdApi.UserTypeBot)) throw new IllegalArgumentException("机器人身份已变化，请重新预览");
@@ -228,13 +234,8 @@ public final class DownloadFileReader {
             throw sourceFailure(selected, "该消息为阅后即焚内容，不支持下载");
         if (message.ephemeralContent != null)
             throw sourceFailure(selected, "该消息包含仅当前用户可见的替代内容，当前尚不支持下载");
-        // Bot replies use the explicitly observed private-message scope and the original-file transfer result.
-        // Keep the existing save-property gate for channel posts and discussion media.
-        if (!bot) {
-            var properties = call(post.accountId(), session, new TdApi.GetMessageProperties(chatId, messageId), deadline);
-            if (properties == null || !properties.canBeSaved)
-                throw new IllegalArgumentException("源消息不可保存或身份已变化，请重新核对");
-        }
+        // Channel/discussion save-content flags are not a file-availability probe.
+        // Resolve only the original scoped media; the engine checks its current native download state/result.
         if (bot && (message.isOutgoing || !(message.senderId instanceof TdApi.MessageSenderUser sender) || sender.userId != botId))
             throw new IllegalArgumentException("源媒体不是原机器人发来的消息");
         if (!bot && !main && message.topicId instanceof TdApi.MessageTopicThread thread
@@ -270,7 +271,7 @@ public final class DownloadFileReader {
         };
     }
     private static IllegalArgumentException sourceFailure(Media selected, String botReason) {
-        if (!"BOT".equals(selected.source())) return new IllegalArgumentException("源消息不可保存或身份已变化，请重新核对");
+        if (!"BOT".equals(selected.source())) return new IllegalArgumentException("原消息不可读取或身份已变化，请重新预览来源");
         return new IllegalArgumentException("文件“" + safeName(selected) + "”：" + botReason);
     }
     private static String safeName(Media selected){
@@ -364,7 +365,7 @@ public final class DownloadFileReader {
     public int refreshObservedBot(Post post,FrozenFile expected,long session,int fileId){
         var source=observedSource(post,expected,session);
         var fresh=observedMessage(post,expected,source,session);
-        if(fresh==null)throw new TemporarilyUnavailable("原文件下载失败，原消息暂不可读取，无法核对新文件引用；请让机器人重新返回该文件后继续");
+        if(fresh==null)throw new SourceRefreshRequired();
         verifyChat(post,source,session,clock.getAsLong()+TimeUnit.SECONDS.toNanos(45));
         checked(post.accountId(),session,fresh.fileId(),expected.uniqueId(),expected.size());
         return fresh.fileId();

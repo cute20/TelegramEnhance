@@ -13,6 +13,7 @@ public final class TransferCenterController {
                                 @RequestParam(defaultValue="20")int limit,@RequestParam(defaultValue="0")int offset){return center.list(kind,status,limit,offset);}
     @PostMapping("/action") public CompletableFuture<ActionResult> action(@RequestBody Action input){return center.action(input);}
     @GetMapping("/scans/{historyId}") public io.github.telegramenhance.transfer.ScanTaskStore.View scan(@PathVariable String historyId){return center.scanDetail(historyId);}
+    @GetMapping("/pause-all/scope") public PauseScope pauseScope(){return center.pauseScope();}
     @PostMapping("/pause-all") public PauseReceipt pause(@RequestBody PauseRequest input){return center.pauseAll(input);}
     @GetMapping("/pause-all/{operation}") public PauseReceipt receipt(@PathVariable String operation){return center.receipt(operation);}
 }

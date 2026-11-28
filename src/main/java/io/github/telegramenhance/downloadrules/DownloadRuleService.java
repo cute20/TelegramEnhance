@@ -192,9 +192,8 @@ public final class DownloadRuleService {
             guard.run();List<Media> selected;String cursor=state.cursor();boolean eof=false;
             if("MAIN".equals(state.state())) {
                 // mainCoverage is computed before discussion warnings are appended. Main-only
-                // requests may ignore an unavailable discussion, never an unverified main album.
+                // and combined downloads can both queue verified attachments independently.
                 if(rule.input().includeMain()&&!"COMPLETE".equals(post.mainCoverage()))throw new IllegalArgumentException("主帖媒体范围尚未核全。");
-                if(rule.input().includeMain()&&!rule.input().types().isEmpty()&&!post.warnings().isEmpty())throw new IllegalArgumentException("主帖媒体仍有范围警告。");
                 selected=rule.input().includeMain()?post.mainMedia():List.of();
             }
             else {
@@ -269,7 +268,11 @@ public final class DownloadRuleService {
     }
     private View view(Rule rule) {
         var summary=repository.summary(rule);boolean running;synchronized(busy){running=busy.contains(rule.id());}
-        var job=summary.job();boolean attention=summary.scanError()!=null||summary.errors()>0||job!=null&&!job.manual()&&(job.held()||"FAILED".equals(job.state())||job.ruleVersion()!=rule.version());
+        var job=summary.job();
+        boolean managedJob = job != null && !job.manual();
+        boolean downloading = managedJob && ("QUEUED".equals(job.state()) || "RUNNING".equals(job.state()));
+        boolean jobIssue = managedJob && (job.held() || "FAILED".equals(job.state()) || job.ruleVersion() != rule.version());
+        boolean attention = summary.scanError() != null || jobIssue || (summary.errors() > 0 && !downloading);
         String state=!rule.enabled()?"PAUSED":!rule.input().window().allows(Instant.ofEpochMilli(now()))?"WAITING_WINDOW":attention?"ATTENTION":running?"SCANNING":
             job!=null&&!"COMPLETED".equals(job.state())&&!job.manual()?"DOWNLOADING":"WAITING";
         return new View(rule,summary,state,running,rule.input().window().nextAllowed(Instant.ofEpochMilli(now())));

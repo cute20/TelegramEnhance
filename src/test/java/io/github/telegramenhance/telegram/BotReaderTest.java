@@ -18,8 +18,8 @@ class BotReaderTest {
             if (!source.equals("71")) assertEquals("sample_bot", ((TdApi.SearchPublicChat) f.calls.getFirst()).username);
         }
     }
-    @Test void rejectsDeeplinksExecutableUrlsAndInvalidSourcesBeforeNativeCommands() {
-        for (String source : List.of("https://t.me/sample_bot?start=secret", "https://t.me/sample_bot/23", "tg://resolve?domain=sample_bot", "http://t.me/sample_bot", "https:///sample_bot", "https://t.me.evil/sample_bot", "https://user@t.me/sample_bot", "-71", "9223372036854775808", "@bad/name", "")) {
+    @Test void rejectsUnsupportedLinksAndInvalidSourcesBeforeNativeCommands() {
+        for (String source : List.of("https://t.me/sample_bot?start=", "https://t.me/sample_bot/23", "tg://resolve?domain=sample_bot", "http://t.me/sample_bot", "https:///sample_bot", "https://t.me.evil/sample_bot", "https://user@t.me/sample_bot", "-71", "9223372036854775808", "@bad/name", "")) {
             var f = new Fixture(); assertThrows(IllegalArgumentException.class, () -> f.reader.open(source, 1), source); assertTrue(f.calls.isEmpty());
         }
     }
@@ -118,6 +118,16 @@ class BotReaderTest {
             var expected = new Button(change.equals("row") ? 1 : 0, 0, "下一页", "CALLBACK", change.equals("bytes") ? new byte[]{3} : new byte[]{1, 2});
             assertThrows(IllegalArgumentException.class, () -> f.reader.press(f.target, "100", expected, 1)); assertEquals(0, f.callbacks());
         }
+    }
+    @Test void onlyStandaloneRateRefusalsAuthorizeDelayedRetry(){
+        var f=new Fixture();
+        f.message.replyMarkup=keyboard(callback("下一组",new byte[]{1}));
+        var button=new Button(0,0,"下一组","CALLBACK",new byte[]{1});
+        f.answerText="⚠️ 翻页太快了，请等待 75 秒后再试！";
+        var refused=assertThrows(BotReader.RetryableRefusal.class,()->f.reader.press(f.target,"100",button,1));
+        assertEquals(75000,refused.minimumDelayMillis());
+        f.answerText="文件已发送。下次操作频繁，请等待 75 秒后再试！";
+        assertDoesNotThrow(()->f.reader.press(f.target,"100",button,1));
     }
     @Test void unknownCallbackAnswersAreNeverAutomaticallyReplayedOrLeaked() {
         var f = new Fixture(); f.message.replyMarkup = keyboard(callback("下一页", new byte[]{1})); f.callbackFailure = true;
@@ -226,6 +236,7 @@ class BotReaderTest {
         boolean callbackFailure, mutateAccountOnGet, changeSessionOnHistory;
         final Target target = new Target("71", "72", "样本机器人"); final BotReader reader = new BotReader(this, () -> account, () -> session);
         Fixture() { chat.id = 71; chat.title = target.title(); chat.type = new TdApi.ChatTypePrivate(72); user.id = 72; user.type = new TdApi.UserTypeBot(); }
+        String answerText;
         long callbacks() { return calls.stream().filter(query -> query instanceof TdApi.GetCallbackQueryAnswer).count(); }
         @Override @SuppressWarnings("unchecked") public <R extends TdApi.Object> CompletableFuture<R> read(long session, TdApi.Function<R> request) {
             calls.add(request); TdApi.Object response;
@@ -235,7 +246,7 @@ class BotReaderTest {
             else if (request instanceof TdApi.GetMessage) response = message;
             else if (request instanceof TdApi.GetCallbackQueryAnswer) {
                 if (callbackFailure) return CompletableFuture.failedFuture(new IllegalStateException("payload-secret"));
-                response = new TdApi.CallbackQueryAnswer();
+                var answer = new TdApi.CallbackQueryAnswer(); answer.text=answerText; response=answer;
             } else throw new AssertionError("Unexpected native request " + request.getClass().getSimpleName());
             return CompletableFuture.completedFuture((R) response);
         }
