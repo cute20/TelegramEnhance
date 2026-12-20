@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::HashSet, path::Path};
 
+mod list;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct File {
@@ -383,7 +385,8 @@ impl App {
                 "active":tasks.iter().filter(|t|group(t)=="active").count(),
                 "pending":tasks.len(),
                 "subscriptions":rules.iter().filter(|r|r.enabled).count(),
-                "attention":tasks.iter().filter(|t|group(t)=="attention").count()
+                "attention":tasks.iter().filter(|t|group(t)=="attention")
+                    .map(list::overview_id).collect::<HashSet<_>>().len()
                   +rules.iter().filter(|r|!r.issue.is_empty()&&r.enabled).count()
             }))
         })
@@ -467,88 +470,6 @@ impl App {
             tx.put("fingerprint", op, &fp)?;
             Ok(json!(create(tx, v, None, secret)?))
         })
-    }
-    fn task_list(&self, tx: &Tx, v: &Value) -> Result<Value> {
-        let (offset, limit) = page(v);
-        let (rule, query, state) = (text(v, "ruleId"), text(v, "q"), text(v, "state"));
-        let can_restore = tx.get::<Value>("global", "held")?.is_some();
-        let version = tx.get::<String>("global", "taskVersion")?;
-        let validator =
-            digest(json!([version, rule, query, state, offset, limit, can_restore]).to_string());
-        if text(v, "ifUnchanged") == validator {
-            return Ok(json!({"unchanged":true}));
-        }
-        let mut counts =
-            json!({"all":0,"active":0,"waiting":0,"paused":0,"attention":0,"completed":0});
-        let mut rows = Vec::new();
-        for task in tx.list::<Task>("task")? {
-            if !rule.is_empty() && task.rule_id.as_deref() != Some(rule) {
-                continue;
-            }
-            if !query.is_empty()
-                && !matches(
-                    &format!("{} {} {}", task.title, task.source, task.dir),
-                    query,
-                )
-            {
-                continue;
-            }
-            let k = group(&task);
-            for x in ["all", k] {
-                counts[x] = json!(counts[x].as_u64().unwrap_or(0) + 1);
-            }
-            if state.is_empty() || state == "all" || state == k {
-                rows.push(task)
-            }
-        }
-        fn order(t: &Task) -> (u8, std::cmp::Reverse<i64>, &str) {
-            let priority = match group(t) {
-                "attention" => 0,
-                "active" => 1,
-                "waiting" => 2,
-                "paused" => 3,
-                _ => 4,
-            };
-            (priority, std::cmp::Reverse(t.created), &t.id)
-        }
-        let cmp = |a: &Task, b: &Task| order(a).cmp(&order(b));
-        let total = rows.len();
-        // Partition on page boundaries and sort just the visible page. The
-        // unique ID is a stable tie-breaker for batches from the same second.
-        if offset > 0 && offset < total {
-            rows.select_nth_unstable_by(offset, cmp);
-        }
-        let rest = &mut rows[offset.min(total)..];
-        if limit < rest.len() {
-            rest.select_nth_unstable_by(limit, cmp);
-        }
-        let n = rest.len().min(limit);
-        let items = &mut rest[..n];
-        items.sort_unstable_by(cmp);
-        let stationary = items
-            .iter()
-            .all(|t| matches!(t.state.as_str(), "completed" | "paused"));
-        for task in items.iter_mut() {
-            if task.speed > 0 {
-                task.speed = self.current_speed(&task.id);
-            }
-            if !task.manual
-                && task.state == "queued"
-                && let Some(id) = &task.rule_id
-                && let Some(r) = tx.get::<crate::rules::Rule>("rule", id)?
-                && !r.allowed(now())
-            {
-                task.issue = if r.enabled {
-                    "等待订阅执行时段".into()
-                } else {
-                    "订阅已暂停".into()
-                };
-            }
-        }
-        Ok(
-            json!({"items":items,"total":total,"counts":counts,"canRestore":can_restore,
-                "validator":stationary.then_some(validator)}),
-        )
     }
     async fn task_detail(&self, s: &Session, v: &Value) -> Result<Value> {
         let (offset, limit) = page(v);

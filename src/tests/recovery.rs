@@ -375,6 +375,70 @@ async fn confirmation_separates_known_queued_and_in_batch_duplicates_and_checks_
     assert_eq!(call(&app, json!({"action":"tasks"})).await["total"], 1);
 }
 #[tokio::test]
+async fn quitting_mid_download_resumes_from_the_last_saved_block_after_reopen() {
+    // Hold the second read until shutdown so the worker cannot race to completion.
+    struct FirstBlockOnly(Fixture);
+    #[async_trait::async_trait]
+    impl Remote for FirstBlockOnly {
+        fn session(&self) -> Result<Session> {
+            self.0.session()
+        }
+        fn status(&self) -> V {
+            self.0.status()
+        }
+        async fn auth(&self, input: V) -> Result<V> {
+            self.0.auth(input).await
+        }
+        async fn read(&self, g: u64, req: V) -> Result<V> {
+            self.0.read(g, req).await
+        }
+        async fn chunk(&self, g: u64, f: i32, offset: i64, count: i32) -> Result<Vec<u8>> {
+            if offset > 0 {
+                std::future::pending::<()>().await;
+            }
+            self.0.chunk(g, f, offset, count).await
+        }
+        async fn finish(&self, _: u64, _: i32, _: i64) -> Result<()> {
+            panic!("unexpected completion before shutdown")
+        }
+        async fn cancel(&self, _: u64, _: i32) {}
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let app = App::new(root.clone(), Arc::new(FirstBlockOnly(Fixture::default()))).unwrap();
+    let size = 1024 * 1024 + 137;
+    let t = call(&app, create(&tmp, vec![media(5, size)])).await;
+    let id = t["id"].as_str().unwrap();
+    let worker = tokio::spawn(app.clone().worker());
+    until(|| get(&app, id).files[0].bytes > 0).await;
+    call(&app, json!({"action":"quit"})).await;
+    timeout(Duration::from_secs(5), worker)
+        .await
+        .unwrap()
+        .unwrap();
+    drop(app);
+
+    let remote = Arc::new(Fixture::default());
+    let app = App::new(root, remote.clone()).unwrap();
+    let saved = &get(&app, id).files[0];
+    let part = engine::temp(&dir(&tmp), saved);
+    let file = dir(&tmp).join("5.mp4");
+    assert!(saved.bytes > 0 && saved.bytes < size);
+    assert_eq!(fs::metadata(&part).unwrap().len(), saved.bytes);
+    assert!(!file.exists());
+
+    let worker = tokio::spawn(app.clone().worker());
+    until(|| get(&app, id).task.state == "completed").await;
+    assert_eq!(*remote.starts.lock().unwrap(), [(5, saved.bytes as i64)]);
+    assert_eq!(fs::read(file).unwrap(), vec![5; size as usize]);
+    assert_eq!(fs::read_dir(dir(&tmp)).unwrap().count(), 1);
+    assert_eq!(call(&app, json!({"action":"tasks"})).await["total"], 1);
+    app.stop();
+    worker.await.unwrap();
+}
+
+#[tokio::test]
 async fn paused_relocation_continues_from_a_verified_prefix_and_preserves_completed_paths() {
     let (tmp, remote, app) = setup();
     fs::create_dir_all(dir(&tmp)).unwrap();

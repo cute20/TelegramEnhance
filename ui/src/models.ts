@@ -209,6 +209,19 @@ export interface Task {
   ruleHeld: boolean
   manual?: boolean
 }
+export interface TaskRow extends Task {
+  batchNumber?: number
+  batches?: {
+    total: number
+    active: number
+    waiting: number
+    paused: number
+    completed: number
+    attention: number
+    offset?: number
+    items?: TaskRow[]
+  }
+}
 export interface TaskDetail extends Task {
   partialBytes: number
   revision: number

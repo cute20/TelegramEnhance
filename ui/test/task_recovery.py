@@ -124,6 +124,8 @@ def check(page):
     expect(page.locator(".item .status")).to_have_text("已暂停")
     click("详情")
     dialog = page.get_by_role("dialog", name="在途下载")
+    expect(dialog).to_contain_text("未完成文件已保留 1 MB")
+    expect(dialog).to_contain_text("已写入 1 MB / 4 MB")
     confirm = page.get_by_role("dialog", name="更换本批的保存目录？")
     new_dir = page.get_by_label("新的保存目录")
     start_over = page.get_by_role("checkbox", name="无法读取原断点，从头下载未完成的文件")

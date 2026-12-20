@@ -719,6 +719,10 @@ impl App {
                 }
             }
             r.ensure_unique(&others)?;
+            // The download overview displays and searches these subscription fields.
+            if r.name != old.name || r.dir != old.dir || r.channel_title != old.channel_title {
+                tx.put("global", "taskVersion", &uid())?;
+            }
             tx.put("rule", &r.id, &r)?;
             tx.put("ruleOp", op, &r.id)?;
             Ok(r.id.clone())

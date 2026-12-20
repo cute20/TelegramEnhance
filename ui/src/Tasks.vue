@@ -14,8 +14,9 @@ import {
   useBusy,
   usePoll,
 } from './session'
-import { bytes, type DirectoryCheck, dupNames, postLink, stamp, stateColor, taskProgress, taskStates } from './logic'
-import type { Post, Task, TaskDetail, Subscription, Scan } from './models'
+import { bytes, type DirectoryCheck, dupNames, postLink, stamp, taskProgress, taskStates } from './logic'
+import type { Post, Task, TaskDetail, TaskRow, Subscription, Scan } from './models'
+import DownloadRow from './DownloadRow.vue'
 import Modal from './Modal.vue'
 import Icon from './Icon.vue'
 import Pager from './Pager.vue'
@@ -31,7 +32,7 @@ const states = {
 }
 type Filter = keyof typeof states
 interface TaskPage {
-  items: Task[]
+  items: TaskRow[]
   validator?: string | null
   total: number
   counts: Record<Filter, number>
@@ -59,6 +60,9 @@ const state = ref<Filter>('all'),
   offset = ref(0),
   limit = 25
 const filesOffset = ref(0)
+const expanded = ref<string>()
+const batchOffset = ref(0)
+const batchLimit = 10
 const { run, busy, error } = useBusy()
 watch([busy, locationError], ([working, warning]) => {
   if (!working && warning) locationInput.value?.focus()
@@ -168,13 +172,32 @@ const label = (t: Task) => {
 }
 const fileState = (s: string) =>
   (taskStates as Record<string, string>)[s] ?? (s === 'skipped' ? '已跳过' : '等待确认')
-function progress(t: Task) {
-  return t.totalBytes > 0 ? Math.min(100, Math.round((t.bytes / t.totalBytes) * 100)) : 0
+function showBatches(id?: string, start = 0) {
+  expanded.value = id
+  batchOffset.value = start
+  void run(() => load())
+}
+function rowKeys(page: TaskPage) {
+  return page.items.flatMap(t => [t.id, ...(t.batches?.items ?? []).map(child => child.id)]).join()
+}
+function keepOrder(previous: TaskRow[], incoming: TaskRow[]): TaskRow[] {
+  const byId = new Map(incoming.map(t => [t.id, t]))
+  return previous.map(old => {
+    const next = byId.get(old.id)
+    if (old.batches?.items && next?.batches?.items) {
+      return { ...next, batches: { ...next.batches, items: keepOrder(old.batches.items, next.batches.items) } }
+    }
+    return next ?? old
+  })
 }
 async function load(poll = false) {
   const seq = ++version
   const page = await api<TaskPage | { unchanged: true }>('tasks', {
     ruleId: scope.value,
+    groupByRule: !scope.value,
+    expandRuleId: expanded.value,
+    batchOffset: batchOffset.value,
+    batchLimit,
     q: query.value.trim(),
     state: state.value,
     limit,
@@ -183,10 +206,9 @@ async function load(poll = false) {
   })
   if (seq !== version || route.value.page !== 'task' || 'unchanged' in page) return
   if (poll && result.value && listArea.value?.matches(':focus-within, :hover') &&
-      page.items.map((t) => t.id).join() !== result.value.items.map((t) => t.id).join()) {
+      rowKeys(page) !== rowKeys(result.value)) {
     // Keep the row under the user's cursor stable while updating its live fields.
-    const byId = new Map(page.items.map((t) => [t.id, t]))
-    result.value = { ...result.value, items: result.value.items.map((t) => byId.get(t.id) ?? t) }
+    result.value = { ...result.value, items: keepOrder(result.value.items, page.items) }
     resultsPending.value = true
     return
   }
@@ -196,6 +218,11 @@ async function load(poll = false) {
     return load()
   }
   result.value = page
+  if (expanded.value) {
+    const group = page.items.find(t => t.ruleId === expanded.value && t.batches)?.batches
+    if (!group) expanded.value = undefined
+    batchOffset.value = group?.offset ?? 0
+  }
   ready.value = true
 }
 async function controls() {
@@ -256,6 +283,8 @@ watch(
     }
     if (next.ruleId !== lastScope) {
       lastScope = next.ruleId
+      expanded.value = undefined
+      batchOffset.value = 0
       query.value = ''
       state.value = 'all'
       offset.value = 0
@@ -296,6 +325,8 @@ usePoll(
   3200,
 )
 async function change(filter: Filter, start = 0) {
+  expanded.value = undefined
+  batchOffset.value = 0
   state.value = filter
   offset.value = start
   error.value = ''
@@ -493,60 +524,31 @@ function forgetScan(scan: Scan) {
         <Icon name="plus" />新建下载
       </button>
     </div>
-    <div class="box task-list" v-else-if="result?.items.length" ref="listArea" role="list" aria-label="下载批次">
+    <div class="box task-list" v-else-if="result?.items.length" ref="listArea" role="list" :aria-label="scope ? '下载批次' : '下载任务'">
       <div class="tablehead" aria-hidden="true">
-        <span>任务 / 来源</span><span>状态</span><span>保存进度</span><span class="end">操作</span>
+        <span>{{ scope ? '批次 / 创建时间' : '任务 / 来源' }}</span><span>状态</span><span>保存进度</span><span class="end">操作</span>
       </div>
-      <div class="item" v-for="t in result.items" :key="t.id" role="listitem">
-        <div class="row source">
-          <span class="source-icon" :class="stateColor(t.state)">
-            <Icon :name="t.bot ? 'bot' : t.ruleId ? 'sub' : 'download'" />
-          </span>
-          <div class="grow">
-            <strong class="break">{{ t.title }}</strong
-            ><small v-if="t.title === t.source && !t.manual">{{ t.ruleId ? '订阅下载' : t.bot ? '机器人下载' : '单次下载' }}</small>
-            <small v-else class="break"
-              >{{
-                t.manual
-                  ? '已转手动 · '
-                  : t.ruleId
-                    ? '订阅 · '
-                    : t.bot && t.source !== '机器人'
-                      ? '机器人 · '
-                      : ''
-              }}{{ t.source }}</small
-            >
+      <template v-for="t in result.items" :key="t.id">
+        <DownloadRow
+          :task="t" :busy="busy" :operation="label(t)" :nested="false"
+          @operate="action(t)" @details="run(() => inspect(t.id))"
+          @toggle="showBatches(t.batches?.items ? undefined : t.ruleId ?? undefined)"
+        />
+        <div v-if="t.batches?.items && t.ruleId" :id="'batches-' + t.ruleId" class="batch-list"
+          role="list" :aria-label="t.title + '的下载批次'">
+          <div class="spread batch-heading">
+            <strong>{{ t.batches.total }} 个下载批次</strong>
+            <button class="link" @click="action(t, 'rule')">查看订阅<Icon name="right" /></button>
           </div>
+          <DownloadRow
+            v-for="child in t.batches.items" :key="child.id"
+            :task="child" :busy="busy" :operation="label(child)" nested
+            @operate="action(child)" @details="run(() => inspect(child.id))"
+          />
+          <Pager :total="t.batches.total" :limit="batchLimit" :offset="t.batches.offset ?? 0"
+            :busy="busy" @select="showBatches(t.ruleId!, $event)" />
         </div>
-        <div class="task-state">
-          <span class="status" :class="stateColor(t.state)">{{ taskStates[t.state] }}</span>
-          <small v-if="t.ruleHeld">订阅已暂停</small
-          ><small v-else-if="t.issue" class="break">{{ t.issue }}</small>
-          <small v-if="t.state === 'retry' && t.nextAt">预计 {{ stamp(t.nextAt) }} 重试</small>
-          <small v-else-if="t.speed > 0 && t.state === 'running'" class="speed">{{ bytes(t.speed) }}/s</small>
-          <small v-else-if="!t.issue">{{ stamp(t.updated) }}</small>
-        </div>
-        <div class="task-progress">
-          <div class="progress-label">
-            <span>{{ taskProgress(t) }}</span>
-            <strong v-if="t.state === 'running' && t.totalBytes">{{ progress(t) }}%</strong>
-          </div>
-          <progress v-if="t.state === 'running' && t.totalBytes" :value="progress(t)" max="100"
-            aria-label="已传输字节"></progress>
-          <small>{{ bytes(t.bytes) }}{{ t.totalBytes > 0 && t.state !== 'completed' ? ' / ' + bytes(t.totalBytes) : '' }}</small>
-        </div>
-        <div class="actions task-actions">
-          <button
-            v-if="op(t)"
-            :class="{ primary: t.state === 'attention' }"
-            :disabled="busy"
-            @click="action(t)"
-          >
-            {{ label(t) }}
-          </button>
-          <button class="link" :disabled="busy" @click="run(() => inspect(t.id))">详情<Icon name="right" /></button>
-        </div>
-      </div>
+      </template>
     </div>
     <Pager
       v-if="result"
@@ -564,6 +566,10 @@ function forgetScan(scan: Scan) {
         <dd>{{ detail.source }}</dd>
         <dt>状态</dt>
         <dd>{{ taskStates[detail.state] }} · {{ taskProgress(detail) }}</dd>
+        <template v-if="detail.partialBytes > 0">
+          <dt>断点续传</dt>
+          <dd>未完成文件已保留 {{ bytes(detail.partialBytes) }}，继续时会先校验断点。</dd>
+        </template>
         <dt>保存到</dt>
         <dd>{{ detail.dir }}</dd>
         <dt>重复文件</dt>
@@ -634,7 +640,8 @@ function forgetScan(scan: Scan) {
         <div class="grow break">
           <strong>{{ f.name }}</strong
           ><small class="block">{{ fileState(f.state) }} · {{ bytes(f.size) }} {{ f.issue }}</small
-          ><small>{{ f.path }}</small>
+          ><small v-if="f.bytes > 0 && !['completed', 'skipped'].includes(f.state)" class="block">已写入 {{ bytes(f.bytes) }} / {{ bytes(f.size) }}</small>
+          <small>{{ f.path }}</small>
           <small v-if="f.local === 'offline'" class="block">位置不可访问，请检查磁盘和权限。</small>
           <small v-else-if="f.local === 'invalid'" class="block">文件已变化，保留原文件，请核对。</small>
           <small v-else-if="f.local === 'missing'" class="block">原位置缺少文件</small>
@@ -737,7 +744,7 @@ function forgetScan(scan: Scan) {
   background: var(--surface);
 }
 .task-empty h3 { margin: 0; font-size: 18px; }
-.empty-icon, .source-icon {
+.empty-icon {
   display: inline-grid;
   place-items: center;
   color: var(--blue);
@@ -756,45 +763,19 @@ function forgetScan(scan: Scan) {
   min-height: 84px;
   transition: background-color 150ms ease;
 }
-.source { gap: 12px; }
-.source strong { font-size: 15px; }
-.source-icon {
-  border-radius: 12px;
-  flex: none;
-  width: 40px;
-  height: 40px;
+.batch-list {
+  background: color-mix(in srgb, var(--soft) 45%, var(--surface));
+  border-inline-start: 3px solid var(--blue);
+  border-top: 1px solid var(--line);
 }
-.source-icon.good, .source-icon.warn {
-  background: color-mix(in srgb, currentColor 10%, var(--surface));
+.batch-heading, .batch-list > .toolbar {
+  padding-inline: clamp(16px, 2cqi, 28px);
+  min-height: 48px;
+  font-size: 14px;
 }
-.source-icon.good { color: var(--green); }
-.source-icon.warn { color: var(--orange); }
-.source-icon svg { width: 20px; height: 20px; }
-.task-state, .task-progress, .source .grow {
-  display: grid;
-  gap: 4px;
-  overflow-wrap: anywhere;
-}
-.task-state { justify-items: start; }
-.task-state .status { max-width: 100%; white-space: normal; }
-.progress-label { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px; }
-.progress-label strong, .speed { color: var(--blue); }
-.task-progress progress {
-  margin: 2px 0;
-  appearance: none;
-  height: 5px;
-  border: none;
-  border-radius: 6px;
-  background: var(--line);
-  overflow: hidden;
-}
-.task-progress progress::-webkit-progress-bar { background: var(--line); }
-.task-progress progress::-webkit-progress-value { background: var(--blue); border-radius: 6px; }
-.task-progress progress::-moz-progress-bar { background: var(--blue); border-radius: 6px; }
-.task-list .task-actions { gap: 8px; }
-.task-list .task-actions button { padding-inline: 11px; }
-.task-list .task-actions .link { gap: 3px; padding-inline: 6px 0; min-width: 44px; }
-.task-actions .link svg { width: 15px; height: 15px; }
+.batch-list .item { min-height: 70px; padding-block: 10px; }
+.batch-list > .toolbar { margin: 0; padding-block: 8px; border-top: 1px solid var(--line); }
+.batch-heading .link { gap: 2px; }
 @media (hover: hover) {
   .task-list .item:is(:hover, :focus-within) {
     background: color-mix(in srgb, var(--soft) 65%, var(--surface));
@@ -803,7 +784,6 @@ function forgetScan(scan: Scan) {
 @container downloads (max-width: 930px) {
   .task-tools .search { max-width: 100%; }
   .task-list .tablehead, .task-list .item { gap: 12px; }
-  .task-list .source-icon { display: none; }
 }
 @container downloads (max-width: 760px) {
   .task-tools .tabs {
@@ -827,15 +807,9 @@ function forgetScan(scan: Scan) {
     gap: 14px;
     padding: 16px;
   }
-  .task-list .task-state { justify-items: end; text-align: right; }
-  .task-list .task-actions { flex-direction: row; }
-  .task-list .task-actions button { width: auto; padding-inline: 8px; }
-  .task-list .task-actions .link { padding-left: 0; }
 }
 @container downloads (max-width: 430px) {
-  .task-list .task-actions .link svg { display: none; }
   .task-list .item { padding: 14px; gap: 12px 8px; }
-  .task-list .task-actions { gap: 4px; }
 }
 @container downloads (max-width: 335px) {
   .task-tools .tabs { grid-template-columns: repeat(2, minmax(0, 1fr)); }

@@ -37,7 +37,9 @@ async function exit() {
       '退出后，后台下载和订阅检查会停止。当前有 ' +
         (status.value?.summary.pending ?? status.value?.summary.active ?? 0) +
         ' 个未完成批次，' + (status.value?.summary.subscriptions ?? 0) +
-        ' 条已启用订阅。要继续后台运行，只需关闭浏览器标签页。',
+        ' 条已启用订阅。' +
+        (status.value?.summary.pending ? '已保存的断点会保留，重新连接后可继续下载。' : '') +
+        '要继续后台运行，只需关闭浏览器标签页。',
       '确认退出',
     ))
   )

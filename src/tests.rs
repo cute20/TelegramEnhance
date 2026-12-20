@@ -1,5 +1,6 @@
 use super::*;
 mod recovery;
+mod task_groups;
 
 #[tokio::test]
 async fn check_records_is_read_only_account_scoped_and_detects_broken_links() {
