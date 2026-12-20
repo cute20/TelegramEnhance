@@ -33,11 +33,24 @@ pub(crate) fn tags(body: &str) -> Vec<String> {
 }
 
 #[derive(Serialize, Deserialize)]
+struct CommentIndex {
+    kind: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    thumbnail: bool,
+}
+
+#[derive(Serialize, Deserialize)]
 struct Mark {
     identity: String,
     main: bool,
     unseen: bool,
     round: u64,
+    // Main attachments already live in post.main. Keep only the searchable
+    // fields of replies here so filtering needn't fetch every media record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    comment: Option<CommentIndex>,
 }
 #[derive(Serialize, Deserialize)]
 struct Entry {
@@ -134,6 +147,76 @@ impl Entry {
             "available"
         }
     }
+    fn matching_file<'a>(&'a self, tx: &Tx, kind: &str, words: &[&str]) -> Result<Option<&'a str>> {
+        let accepts = |file_kind: &str, name: &str| {
+            if !kind.is_empty() && file_kind != kind {
+                return false;
+            }
+            if words.is_empty() {
+                return true;
+            }
+            let name = name.to_lowercase();
+            words.iter().all(|word| name.contains(word))
+        };
+        let mut fallback = None;
+        for file in self.post["main"].as_array().into_iter().flatten() {
+            if self.deleted_messages.contains(text(file, "messageId"))
+                || !accepts(text(file, "kind"), text(file, "name"))
+            {
+                continue;
+            }
+            let id = text(file, "id");
+            if file["thumbnail"] == true {
+                return Ok(Some(id));
+            }
+            fallback.get_or_insert(id);
+        }
+        let key = self.files_key();
+        for (id, mark) in &self.marks {
+            if mark.main {
+                continue;
+            }
+            // Older entries lack a comment index. Read only the needed fields
+            // and stop at the first preview. A later sync writes the index.
+            let legacy;
+            let item = match &mark.comment {
+                Some(item) => item,
+                None => {
+                    legacy = tx.need::<CommentIndex>(&key, id)?;
+                    &legacy
+                }
+            };
+            if !accepts(&item.kind, &item.name) {
+                continue;
+            }
+            if item.thumbnail {
+                return Ok(Some(id));
+            }
+            fallback.get_or_insert(id);
+        }
+        Ok(fallback)
+    }
+    fn cover(&self, tx: &Tx, matched: Option<&str>) -> Result<V> {
+        if self.deleted() {
+            return Ok(V::Null);
+        }
+        let id = match matched {
+            Some(id) => id,
+            None => match self.matching_file(tx, "", &[])? {
+                Some(id) => id,
+                None => return Ok(V::Null),
+            },
+        };
+        if let Some(file) = self.post["main"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|f| f["id"] == id)
+        {
+            return Ok(file.clone());
+        }
+        tx.need(&self.files_key(), id)
+    }
     fn mark_deleted(&mut self, tx: &mut Tx, messages: &BTreeSet<String>) -> Result<()> {
         let added: Vec<_> = self
             .message_ids()
@@ -179,6 +262,11 @@ impl Entry {
                 main,
                 unseen,
                 round: self.round,
+                comment: (!main).then(|| CommentIndex {
+                    kind: text(media, "kind").to_owned(),
+                    name: text(media, "name").to_owned(),
+                    thumbnail: media["thumbnail"] == true,
+                }),
             },
         );
         tx.put(&self.files_key(), id, media)
@@ -542,7 +630,20 @@ impl App {
         let browse_only = v["browseOnly"] == true;
         let missing = !browse_only && filter == "missing";
         let channel = text(v, "chatId");
-        let query = text(v, "q");
+        let query = text(v, "q").to_lowercase();
+        let kind = text(v, "kind");
+        let sort = text(v, "sort");
+        ensure!(
+            matches!(
+                kind,
+                "" | "photo" | "video" | "audio" | "document" | "other"
+            ),
+            "媒体类型无效。"
+        );
+        ensure!(
+            matches!(sort, "" | "newest" | "oldest" | "most"),
+            "排序方式无效。"
+        );
         let selected = v["tags"]
             .as_array()
             .into_iter()
@@ -576,19 +677,35 @@ impl App {
                         continue;
                     }
                 }
-                if matches(
-                    &format!(
+                // Terms already found in the channel or post may be combined
+                // with terms in a single matching attachment's filename.
+                let mut remaining = Vec::new();
+                if !query.is_empty() {
+                    let caption = format!(
                         "{} {} {}",
                         text(p, "title"),
                         text(p, "text"),
                         text(p, "channelTitle")
-                    ),
-                    query,
-                ) {
-                    entries.push(entry)
+                    )
+                    .to_lowercase();
+                    remaining.extend(query.split_whitespace().filter(|w| !caption.contains(w)));
                 }
+                let matched = if kind.is_empty() && remaining.is_empty() {
+                    None
+                } else {
+                    let Some(id) = entry.matching_file(tx, kind, &remaining)? else {
+                        continue;
+                    };
+                    Some(id.to_owned())
+                };
+                entries.push((entry, matched));
             }
-            entries.sort_by_key(|e| std::cmp::Reverse(e.post["date"].as_i64().unwrap_or(0)));
+            let date = |e: &Entry| e.post["date"].as_i64().unwrap_or(0);
+            match sort {
+                "oldest" => entries.sort_by_key(|(e, _)| date(e)),
+                "most" => entries.sort_by_key(|(e, _)| std::cmp::Reverse((e.marks.len(), date(e)))),
+                _ => entries.sort_by_key(|(e, _)| std::cmp::Reverse(date(e))),
+            }
             let total = entries.len();
             let selected = if missing {
                 entries
@@ -597,7 +714,11 @@ impl App {
             };
             let snapshots = selected
                 .into_iter()
-                .map(|e| Snapshot::read(tx, e, false, browse_only))
+                .map(|(mut e, matched)| {
+                    // Only materialize the selected cover for the page in view.
+                    e.post["cover"] = e.cover(tx, matched.as_deref())?;
+                    Snapshot::read(tx, e, false, browse_only)
+                })
                 .collect::<Result<Vec<_>>>()?;
             Ok((
                 channels.into_values().collect::<Vec<_>>(),
@@ -1159,7 +1280,11 @@ impl App {
     pub async fn thumbnail(&self, s: &Session, v: &V) -> Result<V> {
         let m = &v["media"];
         validate_media(m)?;
-        let key = thumb_key(&s.0, m);
+        let mut key = thumb_key(&s.0, m);
+        // Preserve existing grid previews. Only photos offer a larger variant.
+        if v["large"] == true && m["kind"] == "photo" {
+            key = digest(format!("large:{key}"));
+        }
         let stripe = u8::from_str_radix(&key[..2], 16)? as usize % READERS.len();
         let _guard = READERS[stripe].lock().await;
         self.current(s)?;
@@ -1329,6 +1454,11 @@ mod tests {
         album["id"] = json!(id);
         album["albumId"] = json!("8");
         album["messageIds"] = json!(["1", "2", "3"]);
+        album["main"][0]["thumbnail"] = json!(true);
+        let mut second = album["main"][0].clone();
+        second["id"] = json!("2");
+        second["messageId"] = json!("2");
+        album["main"].as_array_mut().unwrap().push(second);
         app.db
             .write("111", |tx| Entry::create(tx, id, album.clone()))?;
         let detail = json!({"action":"libraryPost","id":id,"browseOnly":true});
@@ -1342,6 +1472,11 @@ mod tests {
         assert_eq!(partial["messageId"], "2");
         assert_eq!(partial["main"][0]["sourceDeleted"], true);
         assert_eq!(partial["media"][0]["sourceDeleted"], true);
+        let list = json!({"action":"library","browseOnly":true});
+        assert_eq!(
+            call(&app, list.clone()).await?["items"][0]["cover"]["id"],
+            "2"
+        );
         let sync = json!({"action":"syncPost","id":id,"browseOnly":true});
         album["expectAnchor"] = json!("2");
         album["messageId"] = json!("2");
@@ -1356,6 +1491,7 @@ mod tests {
         );
         remote.delete(-1, vec![2]);
         assert_eq!(call(&app, detail).await?["sourceStatus"], "deleted");
+        assert!(call(&app, list).await?["items"][0]["cover"].is_null());
         assert!(call(&app, sync).await.is_err());
         Ok(())
     }
@@ -1481,6 +1617,93 @@ mod tests {
             call(&app, filter(json!(["#读书", "#书房"]))).await?["total"],
             0
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn gallery_search_matches_one_attachment_and_sorts_before_paging() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let app = App::new(root.path().into(), Arc::new(Stub::default()))?;
+        app.db.write("111", |tx| {
+            let mut first = post();
+            first["date"] = json!(10);
+            first["main"][0]["thumbnail"] = json!(true);
+            first["main"][0]["name"] = json!("封面.jpg");
+            Entry::create(tx, "post1", first.clone())?;
+            let mut video = media("2");
+            video["kind"] = json!("video");
+            video["thumbnail"] = json!(true);
+            video["name"] = json!("课堂 A.MP4");
+            let mut entry: Entry = tx.need("library", "post1")?;
+            entry.merge(tx, Some(first), comments(vec![video], Some("next")))?;
+            for (id, date, kind) in [("newer", 30, "audio"), ("middle", 20, "video")] {
+                let mut item = post();
+                item["id"] = json!(id);
+                item["date"] = json!(date);
+                item["main"][0]["kind"] = json!(kind);
+                item["main"][0]["name"] = json!("节目");
+                Entry::create(tx, id, item)?;
+            }
+            // Browsing must not fall through to download receipt lookup.
+            tx.put("local", "2", &false)
+        })?;
+        let request = json!({"action":"library","browseOnly":true,"limit":1});
+        let newest = call(&app, request.clone()).await?;
+        assert_eq!(newest["total"], 3);
+        assert_eq!(newest["items"][0]["id"], "newer");
+        assert_eq!(newest["items"][0]["cover"]["kind"], "audio");
+        for sort in ["oldest", "most"] {
+            let mut sorted = request.clone();
+            sorted["sort"] = json!(sort);
+            let page = call(&app, sorted).await?;
+            assert_eq!(page["items"][0]["id"], "post1");
+            assert_eq!(page["items"][0]["cover"]["id"], "1");
+        }
+        let mut filtered = request;
+        filtered["kind"] = json!("video");
+        filtered["offset"] = json!(1);
+        let page = call(&app, filtered.clone()).await?;
+        assert_eq!(page["total"], 2);
+        assert_eq!(page["items"][0]["cover"]["id"], "2");
+        assert_eq!(page["items"][0]["cover"]["zone"], "comment");
+        assert!(page["items"][0].get("media").is_none());
+        filtered["offset"] = json!(0);
+        filtered["tags"] = json!(["#读书"]);
+        filtered["q"] = json!("书房 课堂 a.mp4");
+        let result = call(&app, filtered.clone()).await?;
+        assert_eq!(result["total"], 1);
+        assert_eq!(result["items"][0]["cover"]["name"], "课堂 A.MP4");
+        filtered["q"] = json!("封面");
+        assert_eq!(call(&app, filtered.clone()).await?["total"], 0);
+        filtered["kind"] = json!("photo");
+        assert_eq!(call(&app, filtered).await?["total"], 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn legacy_reply_preview_is_searchable_without_a_main_attachment() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let app = App::new(root.path().into(), Arc::new(Stub::default()))?;
+        app.db.write("111", |tx| {
+            let mut p = post();
+            p["main"] = json!([]);
+            Entry::create(tx, "post1", p.clone())?;
+            let mut reply = media("3");
+            reply["thumbnail"] = json!(true);
+            reply["name"] = json!("日落.jpg");
+            let mut entry: Entry = tx.need("library", "post1")?;
+            entry.merge(tx, Some(p), comments(vec![media("2"), reply], Some("next")))?;
+            for mark in entry.marks.values_mut() {
+                mark.comment = None;
+            }
+            tx.put("library", "post1", &entry)
+        })?;
+        for q in ["", "日落"] {
+            let req = json!({"action":"library","browseOnly":true,"q":q});
+            let item = &call(&app, req).await?["items"][0];
+            assert_eq!(item["cover"]["id"], "3");
+            assert_eq!(item["files"], 2);
+        }
         Ok(())
     }
 
@@ -1672,6 +1895,23 @@ mod tests {
             assert!(save_scan(tx, &v).is_err());
             Ok(())
         })
+    }
+
+    #[tokio::test]
+    async fn photo_viewer_cache_does_not_replace_existing_grid_previews() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let remote = Arc::new(Stub::default());
+        let app = App::new(root.path().into(), remote.clone())?;
+        let photo = media("2");
+        let small = "data:image/jpeg;base64,/9j/AA==";
+        let large = "data:image/jpeg;base64,/9j/AAAA";
+        Cache::default().save(root.path(), &thumb_key("111", &photo), small, 4096)?;
+        remote.push(json!({"dataUrl":large}));
+        for (expanded, expected) in [(false, small), (true, large), (false, small), (true, large)] {
+            let req = json!({"action":"thumbnail","large":expanded,"media":photo});
+            assert_eq!(call(&app, req).await?["dataUrl"], expected);
+        }
+        Ok(())
     }
 
     #[test]

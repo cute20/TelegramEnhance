@@ -25,27 +25,41 @@ fn photo_sizes(c: &V) -> Result<Vec<&V>> {
     sizes.sort_by_key(|s| num(&s["width"]).saturating_mul(num(&s["height"])));
     Ok(sizes)
 }
-fn thumb(c: &V) -> Option<&V> {
-    let file = match ty(c) {
+fn thumb(c: &V, large: bool) -> Option<&V> {
+    let valid = |f: &V| {
+        (1..=i64::from(i32::MAX)).contains(&num(&f["id"]))
+            && (1..=2_097_152).contains(&num(&f["size"]))
+    };
+    let (item, original, preview) = match ty(c) {
         "messagePhoto" => {
             let sizes = photo_sizes(c).ok()?;
-            if sizes.len() < 2 {
-                return None;
-            }
-            &sizes[..sizes.len() - 1]
+            // map() treats the last size as the original. Never use it, even
+            // when it fits the viewer or an earlier entry repeats its file ID.
+            let (original, previews) = sizes.split_last()?;
+            let max_edge = if large { 1280 } else { 640 };
+            return previews
                 .iter()
                 .rev()
-                .find(|s| num(&s["width"]) <= 640 && num(&s["height"]) <= 640)?["photo"]
+                .find(|s| {
+                    let file = &s["photo"];
+                    let id = num(&file["id"]);
+                    num(&s["width"]).max(num(&s["height"])) <= max_edge
+                        && valid(file)
+                        && id != num(&original["photo"]["id"])
+                        && id != num(&c["video"]["video"]["id"])
+                })
+                .map(|s| &s["photo"]);
         }
-        "messageVideo" => &c["video"]["thumbnail"]["file"],
-        "messageAnimation" => &c["animation"]["thumbnail"]["file"],
-        "messageVideoNote" => &c["video_note"]["thumbnail"]["file"],
-        "messageDocument" => &c["document"]["thumbnail"]["file"],
-        "messageAudio" => &c["audio"]["album_cover_thumbnail"]["file"],
-        "messageSticker" => &c["sticker"]["thumbnail"]["file"],
+        "messageVideo" => (&c["video"], "video", "thumbnail"),
+        "messageAnimation" => (&c["animation"], "animation", "thumbnail"),
+        "messageVideoNote" => (&c["video_note"], "video", "thumbnail"),
+        "messageDocument" => (&c["document"], "document", "thumbnail"),
+        "messageAudio" => (&c["audio"], "audio", "album_cover_thumbnail"),
+        "messageSticker" => (&c["sticker"], "sticker", "thumbnail"),
         _ => return None,
     };
-    (num(&file["id"]) > 0 && (1..=2_097_152).contains(&num(&file["size"]))).then_some(file)
+    let file = &item[preview]["file"];
+    (valid(file) && num(&file["id"]) != num(&item[original]["id"])).then_some(file)
 }
 fn document_kind(doc: &V) -> &'static str {
     let mime = text(&doc["mime_type"]).to_ascii_lowercase();
@@ -101,7 +115,7 @@ pub(super) fn map(m: &V, zone: &str) -> Result<Vec<V>> {
         };
         files.push(json!({"id":format!("{cid}:{mid}:{part}"),"chatId":cid.to_string(),"messageId":mid.to_string(),
             "part":part,"fileId":fid,"remoteId":text(&file["remote"]["id"]),"uniqueId":unique,"size":size,
-            "name":name,"kind":kind,"date":num(&m["date"]),"zone":zone,"thumbnail":thumb(c).is_some()}));
+            "name":name,"kind":kind,"date":num(&m["date"]),"zone":zone,"thumbnail":thumb(c, false).is_some()}));
         Ok(())
     };
     match ty(c) {
@@ -249,11 +263,12 @@ impl Read<'_> {
         }
         Ok(item)
     }
-    pub(super) async fn thumbnail(&self, expected: &V) -> Result<V> {
+    pub(super) async fn thumbnail(&self, expected: &V, large: bool) -> Result<V> {
         let cid = id(&expected["chatId"])?;
         let m = self.message(cid, positive(&expected["messageId"])?).await?;
         verified(&m, expected)?;
-        let t = thumb(&m["content"]).context("没有可用缩略图")?;
+        let t =
+            thumb(&m["content"], large && expected["kind"] == "photo").context("没有可用缩略图")?;
         let fid = positive(&t["id"])?;
         let size = positive(&t["size"])?;
         let f=self.ask(json!({"@type":"downloadFile","file_id":fid,"priority":1,"offset":0,"limit":0,"synchronous":true})).await?;

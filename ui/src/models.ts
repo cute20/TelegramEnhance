@@ -112,6 +112,7 @@ export interface BotPage {
 }
 export interface LibraryPost extends Post {
   sourceStatus: 'available' | 'unavailable' | 'deleted'
+  cover?: Media | null
   tags?: string[]
   unseen: number
   files: number

@@ -748,14 +748,6 @@ details[open] summary {
   min-height: 28px;
   margin-bottom: 9px;
 }
-.library {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(284px, 100%), 1fr));
-  gap: 16px;
-}
-.library .pad {
-  padding: 18px;
-}
 dialog {
   padding: 0;
   color: var(--ink);
@@ -1468,11 +1460,8 @@ dialog header h2 {
 dialog .pad > div.line {
   margin: 0;
 }
-.library .box {
-  grid-template-rows: auto 1fr auto auto;
-}
-.library .stack {
-  gap: 13px;
+html:has(dialog.viewer[open], dialog.library-detail[open]) {
+  overflow: hidden;
 }
 progress {
   display: block;

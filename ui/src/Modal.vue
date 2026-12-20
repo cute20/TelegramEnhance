@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, onBeforeUnmount, ref, useId } from 'vue'
 import Icon from './Icon.vue'
-defineProps<{ title: string; busy?: boolean; wide?: boolean; closeLabel?: string }>()
+defineProps<{ title: string; busy?: boolean; wide?: boolean; closeLabel?: string; headerCloseOnly?: boolean }>()
 defineEmits<{ close: [] }>()
 const dlg = ref<HTMLDialogElement>(),
   id = useId()
@@ -17,7 +17,7 @@ onBeforeUnmount(() => dlg.value?.close())
       </button>
     </header>
     <div class="pad stack"><slot /></div>
-    <footer>
+    <footer v-if="!headerCloseOnly || $slots.actions">
       <button type="button" :disabled="busy" @click="$emit('close')">
         {{ closeLabel ?? ($slots.actions ? '取消' : '关闭') }}
       </button>

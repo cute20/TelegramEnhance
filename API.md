@@ -1,5 +1,10 @@
 # V2 loopback protocol
 
+## Changes in 2.3
+
+- `library` accepts optional `kind` (empty, photo, video, audio, document, other) and `sort` (newest, oldest, most). Search terms missing from the title, body and channel must match a single indexed media filename. Filters and sorting apply before pagination. Each item includes `cover: Media | null`, selected from matching main attachments and indexed replies.
+- `thumbnail {media,large?:boolean}` returns `{dataUrl}`. An explicit large photo request can select a preview up to 1280px on its long edge, cached separately from grid images. Previews exclude the original file and stay within the 2 MiB limit. Videos use their thumbnail only.
+
 ## Changes in 2.2
 
 - `status.hasTelegramHandler` reports whether the local desktop has registered the `tg:` scheme. Use `https://t.me` links when this flag is missing or false.

@@ -74,7 +74,7 @@ impl Reader {
             "history" => r.history(&input).await,
             "post" => r.post(&input).await,
             "comments" => r.comments(&input).await,
-            "thumbnail" => r.thumbnail(&input["media"]).await,
+            "thumbnail" => r.thumbnail(&input["media"], input["large"] == true).await,
             "refreshFile" => {
                 r.refresh(&input["media"], input["forceRemote"] == true)
                     .await

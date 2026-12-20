@@ -1,5 +1,12 @@
 <script lang="ts">
 const paths: Record<string, string> = {
+  grid: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+  list: 'M3 5h3v3H3zM3 16h3v3H3zM10 6.5h11m-11 11h11',
+  layers: 'm12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5',
+  sort: 'M8 20V4L4 8m4-4 4 4m3 0h6m-6 5h4m-4 5h2',
+  zoom: 'M10 6v8m-4-4h8m2 6 5 5M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0',
+  fit: 'M9 3v6H3m12-6v6h6M3 15h6v6m12-6h-6v6',
+  left: 'm15 5-7 7 7 7',
   plane: 'M3 10 21 3l-5 18-5-7-8-4Zm8 4 6-7M11 14v5l3-3',
   library: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
   task: 'M3 13v6a1 1 0 0 0 1 1h16a1 1 0 0 0 1-1v-6h-5l-2 3h-4l-2-3H3Zm9-10v8m-4-4 4 4 4-4',

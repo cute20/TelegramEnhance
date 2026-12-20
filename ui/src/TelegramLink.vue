@@ -5,7 +5,7 @@ import { telegramLinks } from './logic'
 import { status } from './session'
 import Icon from './Icon.vue'
 
-const props = defineProps<{ post: Post | LibraryPost; media?: Media }>()
+const props = defineProps<{ post: Post | LibraryPost; media?: Media; compact?: boolean }>()
 const links = computed(() => telegramLinks(props.post, props.media))
 const label = computed(() => {
   if (!props.media) return '在 Telegram 查看原帖「' + props.post.title + '」'
@@ -27,13 +27,14 @@ function openDesktop(event: MouseEvent) {
   <a
     v-if="links"
     class="telegram-link"
+    :class="{ compact }"
     :href="links.web"
     :aria-label="label"
     :title="label + (status?.hasTelegramHandler ? ' · 按住 Ctrl 点击可打开 t.me 链接' : '')"
     target="_blank"
     rel="noopener noreferrer"
     @click="openDesktop"
-  ><Icon name="plane" />在 Telegram 查看</a>
+  ><Icon name="plane" /><span>在 Telegram 查看</span></a>
 </template>
 
 <style scoped>
@@ -43,7 +44,7 @@ function openDesktop(event: MouseEvent) {
   justify-self: start;
   gap: 6px;
   flex: none;
-  min-height: 36px;
+  min-height: 44px;
   color: var(--blue);
   font-weight: 550;
   text-decoration: none;
@@ -57,5 +58,24 @@ function openDesktop(event: MouseEvent) {
 .telegram-link svg {
   width: 16px;
   height: 16px;
+}
+.telegram-link.compact {
+  width: 44px;
+  justify-content: center;
+  border-radius: 50%;
+}
+.compact svg {
+  width: 20px;
+  height: 20px;
+}
+.compact:hover {
+  background: var(--tint);
+}
+.compact span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 </style>

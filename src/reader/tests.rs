@@ -590,6 +590,92 @@ async fn thumbnails_use_verified_preview_never_original_file_id() {
     assert_eq!(wire.sent.lock().unwrap()[1]["file_id"], 22)
 }
 
+fn photo_size(id: i32, edge: u32, bytes: u32) -> V {
+    json!({"width":edge, "height":edge, "photo":{"id":id, "size":bytes,
+        "remote":{"unique_id":format!("image-{id}")}}})
+}
+
+#[tokio::test]
+async fn photo_viewer_selects_a_larger_bounded_preview_only_on_request() {
+    let (wire, r) = fixture();
+    let mut m = message(-101, 55);
+    m["content"] = json!({"@type":"messagePhoto","photo":{"sizes":[
+        photo_size(9, 2048, 300_000),
+        photo_size(8, 1281, 4),
+        photo_size(7, 1280, 4),
+        photo_size(6, 640, 4),
+        photo_size(5, 160, 4)
+    ]}});
+    let mut file = media::map(&m, "main").unwrap().remove(0);
+    assert_eq!(file["fileId"], 9);
+    assert_eq!(file["thumbnail"], true);
+    // Only the current, verified message decides which preview is available.
+    file["thumbnail"] = json!(false);
+    file["fileId"] = json!(999);
+    for (large, id) in [(false, 6), (true, 7)] {
+        wire.push("getMessage", m.clone());
+        wire.push(
+            "downloadFile",
+            json!({"id":id,"size":4,"local":{"is_downloading_completed":true}}),
+        );
+        wire.push("readFilePart", json!({"data":"/9j/AA=="}));
+        let result = r
+            .call(0, json!({"action":"thumbnail","media":file,"large":large}))
+            .await
+            .unwrap();
+        assert_eq!(result["dataUrl"], "data:image/jpeg;base64,/9j/AA==");
+        let sent = wire.sent.lock().unwrap();
+        assert_eq!(sent[sent.len() - 2]["file_id"], id);
+        assert_eq!(sent[sent.len() - 1]["file_id"], id);
+    }
+}
+
+#[tokio::test]
+async fn previews_skip_oversize_files_and_original_ids_including_live_photos() {
+    let (wire, r) = fixture();
+    let mut m = message(-101, 55);
+    let video = m["content"]["video"].clone();
+    m["content"] = json!({"@type":"messagePhoto","video":video,"photo":{"sizes":[
+        photo_size(10, 1200, 4),
+        photo_size(10, 1000, 4),
+        photo_size(123, 800, 4),
+        photo_size(8, 640, 2_097_153),
+        photo_size(7, 320, 0)
+    ]}});
+    let file = media::map(&m, "main").unwrap().remove(0);
+    assert_eq!(file["thumbnail"], false);
+    let request = json!({"action":"thumbnail","media":file,"large":true});
+    wire.push("getMessage", m.clone());
+    assert!(r.call(0, request.clone()).await.is_err());
+    assert_eq!(wire.count("downloadFile"), 0);
+
+    m["content"]["photo"]["sizes"]
+        .as_array_mut()
+        .unwrap()
+        .push(photo_size(6, 160, 4));
+    assert_eq!(media::map(&m, "main").unwrap()[0]["thumbnail"], true);
+    wire.push("getMessage", m);
+    wire.push(
+        "downloadFile",
+        json!({"id":6,"size":4,"local":{"is_downloading_completed":true}}),
+    );
+    wire.push("readFilePart", json!({"data":"/9j/AA=="}));
+    assert!(r.call(0, request).await.is_ok());
+    assert_eq!(wire.sent.lock().unwrap()[2]["file_id"], 6);
+
+    let mut m = message(-101, 56);
+    m["content"]["video"]["thumbnail"] = json!({"file":{"id":123,"size":4}});
+    let file = media::map(&m, "main").unwrap().remove(0);
+    assert_eq!(file["thumbnail"], false);
+    wire.push("getMessage", m);
+    assert!(
+        r.call(0, json!({"action":"thumbnail","media":file,"large":true}))
+            .await
+            .is_err()
+    );
+    assert_eq!(wire.count("downloadFile"), 1);
+}
+
 #[tokio::test]
 async fn bot_only_clicks_verified_explicit_button_once_across_timeout() {
     let (wire, r) = fixture();

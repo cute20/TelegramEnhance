@@ -4,12 +4,20 @@ import { bytes, stamp } from './logic'
 import type { Post } from './models'
 import { checkedKeys } from './scan'
 import Pager from './Pager.vue'
-import Thumb from './Thumb.vue'
+import MediaPicture from './MediaPicture.vue'
+import MediaViewer from './MediaViewer.vue'
 import TelegramLink from './TelegramLink.vue'
 
 const props = defineProps<{ posts: Post[]; done: boolean; blocked?: string[]; disabled?: boolean; preview?: boolean }>()
 const selected = defineModel<string[]>({ required: true })
 const expanded = ref('')
+const photoIndex = ref<number>()
+function step(delta: number, total: number) {
+  if (photoIndex.value === undefined) return
+  const next = photoIndex.value + delta
+  if (next >= 0 && next < total) photoIndex.value = next
+}
+watch(expanded, () => { photoIndex.value = undefined })
 const start = ref<HTMLElement>()
 const offset = ref(0),
   limit = 20
@@ -59,11 +67,19 @@ watch(
       <div v-if="preview && expanded === p.id" class="postPreview stack">
         <TelegramLink :post="p" />
         <p v-if="p.text" class="multiline">{{ p.text }}</p>
-        <div v-for="file in p.main" class="row" :key="file.id">
-          <Thumb :media="file" />
-          <span class="grow break">{{ file.name }}<small class="block">{{ bytes(file.size) }}</small></span>
-          <TelegramLink v-if="p.main.length > 1 || file.messageId !== p.messageId" :post="p" :media="file" />
+        <div v-if="p.main.length" class="preview-grid">
+          <div v-for="(file, index) in p.main" class="row" :key="file.id">
+            <button type="button" class="attachment" :aria-label="'预览 ' + file.name" @click="photoIndex = index">
+              <MediaPicture :media="file" />
+            </button>
+            <span class="grow break">{{ file.name }}<small class="block">{{ bytes(file.size) }}</small></span>
+            <TelegramLink v-if="p.main.length > 1 || file.messageId !== p.messageId" :post="p" :media="file" compact />
+          </div>
         </div>
+        <MediaViewer v-if="photoIndex !== undefined && p.main[photoIndex]"
+          :post="p" :media="p.main[photoIndex]" :index="photoIndex" :count="p.main.length"
+          :previous="photoIndex > 0" :next="photoIndex < p.main.length - 1"
+          @move="step($event, p.main.length)" @close="photoIndex = undefined" />
       </div>
     </div>
     <Pager :offset="offset" :limit="limit" :total="posts.length" @select="
@@ -93,6 +109,26 @@ watch(
   row-gap: 2px;
 }
 .postPreview .grow {
-  flex-basis: 140px;
+  flex-basis: 100px;
+}
+.preview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 214px), 1fr));
+  gap: 16px;
+  align-items: start;
+}
+.attachment {
+  position: relative;
+  padding: 0;
+  flex-basis: 100%;
+  aspect-ratio: 3 / 2;
+  max-height: 340px;
+  overflow: hidden;
+  border: 0;
+  cursor: zoom-in;
+}
+.attachment .picture {
+  position: absolute;
+  inset: 0;
 }
 </style>
