@@ -14,7 +14,6 @@ import {
   unique,
   bytes,
   downloadEstimate,
-  unchangedSelection,
 } from '../src/logic.ts'
 import { initialForm } from '../src/form.ts'
 
@@ -99,17 +98,6 @@ test('deduplicate media by opaque id without losing different parts of one post'
     { id: 'x.0', fileId: 2 },
     { id: 'x.1' },
   ])
-})
-test('library refresh never silently selects new, changed or already queued content', () => {
-  const base = [1, 2, 3, 4].map((id) => ({ id, local: 'none', size: 1, uniqueId: 'original' }))
-  const updated = [
-    base[0],
-    { ...base[1], uniqueId: 'changed' },
-    { ...base[2], size: 2 },
-    { ...base[3], local: 'queued' },
-    { id: 5, local: 'none' },
-  ]
-  assert.deepEqual(unchangedSelection([1, 2, 3, 4], base, updated), [1])
 })
 test('skipped files are never counted as saved', () => {
   assert.equal(taskProgress({ state: 'completed', count: 5, saved: 2, skipped: 3 }), '已保存 2 · 跳过 3')

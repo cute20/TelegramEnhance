@@ -63,10 +63,16 @@ def handle(v):
     if action == "diagnostics":
         return dict(version="2.0", nativeLoaded=True, root="D:/Test", cacheBytes=0, freeBytes=1000000)
     assert v["accountId"] == status["accountId"] and v["generation"] == status["generation"]
+    if action in ("library", "libraryPost", "syncPost") and "checkImported" not in v:
+        assert v["browseOnly"] is True
     if action == "library":
         return dict(items=library, total=len(library), channels=[channel] if library else [])
     if action == "libraryPost":
         return dict(post(1), media=[dict(media(1), local="none")], cursor=None)
+    if action == "syncPost":
+        assert v["id"] == "1"
+        return dict(post(1), done=True, cursor=None, files=2, unseen=1,
+                    media=[dict(media(1), local="none"), dict(media(3, "comment"), unseen=True, local="queued")])
     if action == "import":
         invalid = []
         for p in v["posts"]:
@@ -185,6 +191,15 @@ def screen(page, name):
     page.set_viewport_size(dict(width=1366, height=800))
 
 
+def assert_browse_only(view):
+    # Include collapsed actions, but exclude the shared sidebar and other workspace pages.
+    text = view.text_content()
+    for label in ("下载", "跟踪此帖", "订阅", "查看任务", "查看位置", "校验", "检查路径",
+                  "本地已保存", "文件缺失", "更改目录", "默认保存到", prefs["dir"]):
+        assert label not in text, (label, text)
+    assert not view.locator('input[type="checkbox"]').count()
+
+
 def flows(page):
     page.set_default_timeout(4000)
     page.route("**/*", intercept)
@@ -212,7 +227,11 @@ def flows(page):
     click("获取验证码")
     page.get_by_label("Telegram 验证码").fill("00000")
     click("验证并继续")
-    button("粘贴链接下载").wait_for()
+    page.get_by_text("暂无收录的主帖", exact=True).wait_for()
+    library_view = page.locator("#main > section:visible")
+    assert_browse_only(library_view)
+    assert library_view.get_by_role("button").count() == 1
+    button("收录主帖").wait_for()
     screen(page, "empty")
     click("自动订阅")
     click("新建订阅")
@@ -271,8 +290,9 @@ def flows(page):
     page.locator("dialog").get_by_text("重新请求").wait_for()
     assert all(c.get("op") != "recover" and c.get("step") != "next" for c in calls)
     page.locator("dialog").get_by_label("关闭").click()
+    library_start = len(calls)
     click("资源库")
-    click("导入我的频道")
+    click("收录主帖")
     page.get_by_label("搜索频道或粘贴链接").fill("@example")
     click("读取第一页")
     page.get_by_label("选中当前已读取的 2 帖").check()
@@ -280,14 +300,21 @@ def flows(page):
     page.get_by_text("该帖暂时不可读", exact=False).wait_for()
     click("收录所选 1 帖")
     page.locator("dialog").wait_for(state="hidden")
-    button("查看文件").first.wait_for()
+    button("查看详情").first.wait_for()
     assert len(library) == 2 and not scans
+    assert_browse_only(library_view)
     screen(page, "library")
-    click("查看文件")
-    click("选择当前未下载")
-    button("下载所选 1 项").wait_for()
+    click("查看详情")
+    dialog = page.get_by_role("dialog")
+    dialog.get_by_text(post(1)["text"], exact=True).wait_for()
+    dialog.get_by_text(media(1)["name"], exact=True).wait_for()
+    click("读取评论")
+    dialog.get_by_text(media(3, "comment")["name"], exact=True).wait_for()
+    assert_browse_only(dialog)
     screen(page, "details")
     page.keyboard.press("Escape")
+    assert not any(c["action"] in {"checkDir", "create", "saveRule", "taskAction", "verify", "locate"}
+                   for c in calls[library_start:])
     click("设置")
     button("注销本机登录").wait_for()
     screen(page, "settings")
@@ -301,7 +328,7 @@ def flows(page):
     status.update(accountId="98765", generation=2, displayName="已切换账号")
     library.clear()
     page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
-    button("导入我的频道").wait_for()
+    button("收录主帖").wait_for()
     assert not button("继续填写").count()
     assert "桌面测试" not in page.locator("body").inner_text()
     assert not errors, errors

@@ -65,7 +65,7 @@ fn identity(media: &V) -> String {
 fn check_post(post: &V, id: &str) -> Result<()> {
     ensure!(
         post["id"] == id && post["managed"] == true,
-        "仅可收录自己管理的频道主帖。外部来源请使用单次下载或订阅。"
+        "仅可收录自己管理的频道主帖，请换一个频道或主帖。"
     );
     ensure!(
         post["complete"] == true && post["main"].is_array(),
@@ -307,15 +307,21 @@ fn verify_bytes(r: Receipt) -> Result<bool> {
 
 struct Snapshot {
     entry: Entry,
-    local: BTreeMap<String, Local>,
+    local: Option<BTreeMap<String, Local>>,
     files: Option<Vec<V>>,
 }
 impl Snapshot {
-    fn read(tx: &Tx, entry: Entry, detail: bool) -> Result<Self> {
-        let mut local = BTreeMap::new();
-        for (id, mark) in &entry.marks {
-            local.insert(id.clone(), Local::read(tx, id, mark)?);
-        }
+    fn read(tx: &Tx, entry: Entry, detail: bool, browse_only: bool) -> Result<Self> {
+        // The viewer only needs the index, even if the download disk is offline.
+        let local = if browse_only {
+            None
+        } else {
+            let mut local = BTreeMap::new();
+            for (id, mark) in &entry.marks {
+                local.insert(id.clone(), Local::read(tx, id, mark)?);
+            }
+            Some(local)
+        };
         let files = if detail {
             Some(tx.list(&entry.files_key())?)
         } else {
@@ -331,18 +337,21 @@ impl Snapshot {
         let mut post = self.entry.post;
         post["tags"] = json!(tags(text(&post, "text")));
         let mut labels = BTreeMap::new();
-        for (id, l) in &self.local {
-            labels.insert(id.as_str(), l.label());
+        if let Some(local) = &self.local {
+            for (id, l) in local {
+                labels.insert(id.as_str(), l.label());
+            }
+            post["saved"] = json!(labels.values().filter(|l| **l == "saved").count());
         }
-        post["files"] = json!(labels.len());
-        post["saved"] = json!(labels.values().filter(|l| **l == "saved").count());
+        post["files"] = json!(self.entry.marks.len());
         post["unseen"] = json!(self.entry.marks.values().filter(|m| m.unseen).count());
         post["done"] = json!(self.entry.done);
         post["cursor"] = json!(self.entry.cursor);
         if let Some(mut files) = self.files {
             for m in &mut files {
                 let id = text(m, "id").to_owned();
-                let Some(local) = self.local.get(&id) else {
+                m["unseen"] = json!(self.entry.marks.get(&id).is_some_and(|m| m.unseen));
+                let Some(local) = self.local.as_ref().and_then(|map| map.get(&id)) else {
                     continue;
                 };
                 m["local"] = json!(labels.get(id.as_str()));
@@ -352,7 +361,6 @@ impl Snapshot {
                 if let Some(r) = &local.receipt {
                     m["path"] = json!(r.path)
                 }
-                m["unseen"] = json!(self.entry.marks.get(&id).is_some_and(|m| m.unseen))
             }
             files.sort_by_key(|m| {
                 (
@@ -370,6 +378,8 @@ impl App {
     async fn library_list(&self, s: &Session, v: &V) -> Result<V> {
         let (offset, limit) = page(v);
         let filter = text(v, "filter");
+        let browse_only = v["browseOnly"] == true;
+        let missing = !browse_only && filter == "missing";
         let channel = text(v, "chatId");
         let query = text(v, "q");
         let selected = v["tags"]
@@ -417,18 +427,17 @@ impl App {
             }
             entries.sort_by_key(|e| std::cmp::Reverse(e.post["date"].as_i64().unwrap_or(0)));
             let total = entries.len();
-            let selected = if filter == "missing" {
+            let selected = if missing {
                 entries
             } else {
                 entries.into_iter().skip(offset).take(limit).collect()
             };
             let snapshots = selected
                 .into_iter()
-                .map(|e| Snapshot::read(tx, e, false))
+                .map(|e| Snapshot::read(tx, e, false, browse_only))
                 .collect::<Result<Vec<_>>>()?;
             Ok((channels.into_values().collect::<Vec<_>>(), snapshots, total))
         })?;
-        let missing = filter == "missing";
         let result = tokio::task::spawn_blocking(move || {
             let rows = snapshots
                 .drain(..)
@@ -448,17 +457,19 @@ impl App {
         self.current(s)?;
         Ok(result)
     }
-    async fn library_detail(&self, s: &Session, id: &str) -> Result<V> {
-        let snapshot = self
-            .db
-            .read(&s.0, |tx| Snapshot::read(tx, tx.need("library", id)?, true))?;
+    async fn library_detail(&self, s: &Session, v: &V) -> Result<V> {
+        let id = required(v, "id")?;
+        let snapshot = self.db.read(&s.0, |tx| {
+            Snapshot::read(tx, tx.need("library", id)?, true, v["browseOnly"] == true)
+        })?;
         let (post, _) = tokio::task::spawn_blocking(move || snapshot.describe()).await?;
         self.current(s)?;
         Ok(post)
     }
-    async fn sync_post(&self, s: &Session, id: &str, reset: bool) -> Result<V> {
+    async fn sync_post(&self, s: &Session, v: &V) -> Result<V> {
+        let id = required(v, "id")?;
         let mut entry: Entry = self.db.read(&s.0, |t| t.need("library", id))?;
-        let from_head = reset || entry.done || entry.cursor.is_none();
+        let from_head = v["reset"] == true || entry.done || entry.cursor.is_none();
         let original = &entry.post;
         let fresh = if from_head {
             let post=self.read(s,json!({"action":"post","chatId":original["chatId"],"messageId":original["messageId"]})).await?;
@@ -482,7 +493,7 @@ impl App {
             );
             entry.merge(tx, fresh, page)
         })?;
-        self.library_detail(s, id).await
+        self.library_detail(s, v).await
     }
 
     async fn import_posts(&self, s: &Session, v: &V) -> Result<V> {
@@ -576,11 +587,8 @@ impl App {
                 })
             }
             "library" => self.library_list(s, v).await,
-            "libraryPost" => self.library_detail(s, required(v, "id")?).await,
-            "syncPost" => {
-                self.sync_post(s, required(v, "id")?, v["reset"] == true)
-                    .await
-            }
+            "libraryPost" => self.library_detail(s, v).await,
+            "syncPost" => self.sync_post(s, v).await,
             "import" => self.import_posts(s, v).await,
             "seen" | "forget" => self.write(s, |tx| {
                 let id = required(v, "id")?;
@@ -1088,6 +1096,53 @@ mod tests {
             call(&app, filter(json!(["#读书", "#书房"]))).await?["total"],
             0
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn browse_only_reads_posts_and_unseen_comments_without_download_records() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let remote = Arc::new(Stub::default());
+        let app = App::new(root.path().into(), remote.clone())?;
+        app.db.write("111", |tx| {
+            Entry::create(tx, "post1", post())?;
+            // Either record would fail deserialization if the viewer queried it.
+            tx.put("queue", "1", &false)?;
+            tx.put("local", "2", &false)
+        })?;
+        let step = json!({"action":"syncPost","id":"post1","browseOnly":true});
+        remote.push(post());
+        remote.push(comments(vec![], None));
+        call(&app, step.clone()).await?;
+        remote.push(post());
+        remote.push(comments(vec![media("2")], Some("next")));
+        let updated = call(&app, step).await?;
+        let detail = call(
+            &app,
+            json!({"action":"libraryPost","id":"post1","browseOnly":true}),
+        )
+        .await?;
+        assert_eq!(detail, updated);
+        assert_eq!(detail["media"][0]["unseen"], false);
+        assert_eq!(detail["media"][1]["unseen"], true);
+        assert_eq!(detail["cursor"], "next");
+        for file in detail["media"].as_array().unwrap() {
+            for key in ["local", "path", "taskId"] {
+                assert!(file.get(key).is_none());
+            }
+        }
+        for filter in ["all", "new", "missing"] {
+            let page = call(
+                &app,
+                json!({"action":"library","browseOnly":true,"filter":filter}),
+            )
+            .await?;
+            assert_eq!(page["total"], 1);
+            let item = &page["items"][0];
+            assert_eq!(item["files"], 2);
+            assert_eq!(item["unseen"], 1);
+            assert!(item.get("saved").is_none());
+        }
         Ok(())
     }
 

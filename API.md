@@ -2,6 +2,7 @@
 
 ## Changes in 2.2
 
+- The resource library sends `browseOnly:true` on `library`, `libraryPost` and `syncPost`. These reads skip download queues and local file checks, omit `saved`, `local`, `taskId` and `path`, and ignore the legacy `missing` filter.
 - `status.platform` identifies the host (`windows` or `linux`). The `SYSTEM` proxy mode reads Windows user settings or Linux proxy environment variables on the host.
 - For `create` or `saveRule`, send `trackResult:true` with the operation ID. Success includes `deliveryId`. Call `acknowledge {operationId}` after observing the result. If delivery fails, use `lookup {operationId,trackResult:true}` or check `status.pendingWrite` on reopening. Acknowledgment returns `{id,rule}` when the original item is present. An outstanding operation prevents another tracked submission for that account.
 - `rules {candidate}` checks an exact match and overlaps. `rules {issuesOnly:true}` returns unresolved source issues. Rules report `lastCheck`, `checkPending` and `rateLimited`. A manual check covers one page. Use complete #tags and substring keywords, separated by spaces.

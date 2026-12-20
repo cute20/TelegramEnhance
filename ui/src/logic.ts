@@ -1,4 +1,4 @@
-import type { Kind, Duplicate, Task, Post, Subscription, Rule, Media, LocalMedia } from './models.ts'
+import type { Kind, Duplicate, Task, Post, Subscription, Rule, Media } from './models.ts'
 
 export const mediaKinds: Record<Kind, string> = {
   video: '视频',
@@ -120,22 +120,6 @@ export function matchPost(post: Pick<Post, 'date' | 'text'>, filter: string, fro
 }
 export function unique<T extends Pick<Media, 'id'>>(files: T[]) {
   return Array.from(new Map(files.map((f) => [f.id, f])).values())
-}
-export function unchangedSelection(selection: string[], before: LocalMedia[], after: LocalMedia[]) {
-  const a = new Map(before.map((f) => [f.id, f]))
-  const b = new Map(after.map((f) => [f.id, f]))
-  return selection.filter((id) => {
-    const prev = a.get(id),
-      next = b.get(id)
-    return (
-      prev &&
-      next &&
-      prev.local === 'none' &&
-      next.local === 'none' &&
-      prev.size === next.size &&
-      (prev.uniqueId ? prev.uniqueId === next.uniqueId : prev.remoteId === next.remoteId)
-    )
-  })
 }
 export const isPostLink = (v: string) =>
   /^https:\/\/t\.me\/(?:c\/)?[a-z0-9_]+\/\d+(?:[?#].*)?$/i.test(v.trim())

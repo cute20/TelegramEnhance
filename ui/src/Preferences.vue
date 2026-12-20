@@ -117,7 +117,7 @@ function clear() {
             >遇到重复文件<select v-model="prefs.dup">
               <option v-for="(v, k) in dupNames" :key="k" :value="k">{{ v }}</option>
             </select>
-            <small>只影响新建的下载和订阅。资源库中可单独补下载缺失的文件。</small>
+            <small>只影响新建的下载和订阅。</small>
           </label>
           <div class="grid">
             <label class="field"
@@ -173,7 +173,7 @@ function clear() {
           </div>
           <p v-if="checking" role="status">正在检查当前账号的记录，已读取 {{ seen }} 条…</p>
           <p v-else-if="checkResult" role="status">{{ checkResult }}</p>
-          <p class="sub">只读检查当前账号的本地记录和下载队列。校验文件内容请前往资源库。</p>
+          <p class="sub">只读检查当前账号的本地记录和下载队列。</p>
           <p class="sub">关闭页面后后台会继续运行。退出应用会停止下载和订阅检查。</p>
           <button class="danger" @click="$emit('quit')">退出应用</button>
         </section>

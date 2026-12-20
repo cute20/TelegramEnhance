@@ -111,16 +111,9 @@ export interface LibraryPost extends Post {
   tags?: string[]
   unseen: number
   files: number
-  saved: number
-}
-export interface LocalMedia extends Media {
-  unseen?: boolean
-  local: 'saved' | 'missing' | 'offline' | 'queued' | 'none' | 'invalid'
-  path?: string
-  taskId?: string
 }
 export interface Detail extends LibraryPost {
-  media: LocalMedia[]
+  media: (Media & { unseen?: boolean })[]
   cursor: string | null
   done: boolean
 }

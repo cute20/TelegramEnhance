@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
-import { useWorkspaceApi, confirmAction, navigate, toast, useBusy } from './session'
+import { useWorkspaceApi, confirmAction, toast, useBusy } from './session'
 import { freshHistory, historyStep, type HistoryRead } from './scan'
 import { isPostLink } from './logic'
 import type { Post, Scan } from './models'
@@ -176,29 +176,19 @@ async function abandon() {
     })
   }
 }
-function external(once: boolean) {
-  const post = single.value ? read.value.posts[0] : undefined
-  emit('close')
-  navigate({ page: 'editor', once, post, source: read.value.source })
-}
 onUnmounted(() => {
   stopping.value = true
 })
 </script>
 <template>
   <Modal title="收录频道与主帖" :busy="busy" wide @close="close">
-    <p>
-      收录自己管理的频道或单条主帖，只保存索引，不下载原文件。选择当前已读取的主帖后，新发现的内容不会被自动勾选。
-    </p>
+    <p>选择你管理的频道，或粘贴其中一条主帖的链接。只有勾选的主帖会加入资源库。</p>
     <fieldset :disabled="busy || unconfirmed.length > 0">
       <ChannelInput managed-only v-model="read.source" />
     </fieldset>
     <p class="alert" role="alert" v-if="error">{{ error }}</p>
     <div v-if="managed === false" class="stack">
-      <p class="info">此频道不在当前账号的管理范围，可直接下载或订阅。</p>
-      <div class="actions">
-        <button @click="external(true)">下载一次</button><button @click="external(false)">自动订阅</button>
-      </div>
+      <p class="info">当前账号没有此频道的管理权限，请换一个频道或主帖。</p>
     </div>
     <template v-else>
       <div v-if="!read.done && !unconfirmed.length" class="actions">
@@ -231,7 +221,7 @@ onUnmounted(() => {
           v-model="read.selected"
           :blocked="imported"
         />
-        <small>离开时保留读取位置和选择，可在下载任务的「正在准备」中继续。</small>
+        <small>离开时会保留读取位置和已选主帖。</small>
         <button class="ghost" :disabled="busy" @click="abandon">丢弃本次选帖进度</button>
       </template>
     </template>

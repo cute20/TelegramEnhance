@@ -1,4 +1,4 @@
-"""Chrome checks for lost import replies, independent file filters and edited bot messages."""
+"""Chrome checks for lost import replies, read-only media browsing and edited bot messages."""
 import os
 from pathlib import Path
 import sys
@@ -12,10 +12,10 @@ default_handle = fixture.handle
 source = [fixture.post(i) for i in range(1, 6)]
 library_files = [
     dict(fixture.media(1), name="主帖图片.jpg", kind="photo", local="none"),
-    dict(fixture.media(2), name="主帖视频.mp4", local="none"),
-    dict(fixture.media(3, "comment"), name="评论视频.mp4", local="none"),
-    dict(fixture.media(4, "comment"), name="评论图片.jpg", kind="photo", local="none"),
-]
+    dict(fixture.media(2), name="主帖视频.mp4", local="saved", path=r"D:\Private\主帖视频.mp4"),
+    dict(fixture.media(3, "comment"), name="评论视频.mp4", local="queued", taskId="running"),
+    dict(fixture.media(4, "comment"), name="评论图片.jpg", kind="photo", local="missing"),
+] + [dict(fixture.media(i, "comment"), kind="audio", name=f"评论音频{i}.ogg") for i in range(5, 26)]
 original = dict(fixture.media(6, "bot"), name="原消息.mp4", chatId="42")
 changed = dict(original, name="替换文件.mp4", uniqueId="replacement", remoteId="new")
 untouched = dict(fixture.media(7, "bot"), name="保留文件.mp4", chatId="42")
@@ -24,6 +24,8 @@ imports, checks, steps, created = [], [], [], []
 
 def handle(body):
     action = body["action"]
+    if action == "post" and body["source"] == "https://t.me/unmanaged/21":
+        return dict(fixture.post(21), managed=False)
     if action == "history":
         return dict(channel=fixture.channel, items=source, cursor=None, done=True)
     if action == "library" and "checkImported" in body:
@@ -33,7 +35,8 @@ def handle(body):
     if action == "import":
         imports.append([p["id"] for p in body["posts"]])
     if action == "libraryPost":
-        return dict(fixture.post(1), done=True, cursor=None, media=library_files)
+        assert body["browseOnly"] is True
+        return dict(fixture.post(1), done=True, cursor=None, files=len(library_files), media=library_files)
     if action == "create":
         created.append([m["uniqueId"] for m in body["media"]])
     if action == "bot":
@@ -74,7 +77,13 @@ def verify(page):
     click = lambda name: button(name).click()
     dialog = page.get_by_role("dialog")
 
-    click("导入我的频道")
+    click("收录主帖")
+    page.get_by_label("搜索频道或粘贴链接").fill("https://t.me/unmanaged/21")
+    click("读取主帖")
+    expect(button("读取主帖")).not_to_be_visible()
+    expect(dialog).to_be_visible()
+    for action in ("下载一次", "自动订阅"):
+        expect(dialog.get_by_role("button", name=action)).to_have_count(0)
     page.get_by_label("搜索频道或粘贴链接").fill("@example")
     click("读取第一页")
     page.get_by_label("选中当前已读取的 5 帖").check()
@@ -97,29 +106,37 @@ def verify(page):
     assert imports == [["1", "2", "3"], ["3", "4", "5"]] and not fixture.scans
     assert [p["id"] for p in fixture.library] == ["1", "2", "3", "4", "5"]
 
-    click("查看文件")
-    main = dialog.get_by_role("group", name="主帖附件类型")
-    replies = dialog.get_by_role("group", name="评论区媒体类型")
-    main.get_by_text("图片", exact=True).click()
-    replies.get_by_text("视频", exact=True).click()
+    click("查看详情")
+    expect(dialog.get_by_text(source[0]["text"], exact=True)).to_be_visible()
+    expect(dialog.get_by_role("link", name="打开原帖")).to_have_attribute("href", "https://t.me/c/123456/1")
+    # Even when a previous server includes local file metadata, browsing has no download controls.
+    fixture.assert_browse_only(dialog)
+    expect(dialog).not_to_contain_text(r"D:\Private")
+    expect(dialog.get_by_text("评论音频25.ogg")).not_to_be_visible()
+    dialog.get_by_role("button", name="下一页").click()
+    expect(dialog.get_by_text("评论音频25.ogg")).to_be_visible()
+    kinds = dialog.get_by_label("按媒体类型筛选")
+    kinds.select_option("photo")
+    expect(dialog.get_by_text("主帖图片.jpg")).to_be_visible()
+    expect(dialog.get_by_text("评论图片.jpg")).to_be_visible()
     expect(dialog.get_by_text("主帖视频.mp4")).not_to_be_visible()
+    expect(dialog.get_by_text("评论视频.mp4")).not_to_be_visible()
+    expect(dialog.get_by_role("button", name="下一页")).not_to_be_visible()
+    main = dialog.get_by_role("button", name="主帖附件", exact=True)
+    main.click()
+    expect(main).to_have_attribute("aria-pressed", "true")
+    expect(dialog.get_by_text("主帖图片.jpg")).to_be_visible()
     expect(dialog.get_by_text("评论图片.jpg")).not_to_be_visible()
-    click("选择当前未下载")
-    expect(button("下载所选 2 项")).to_be_enabled()
-    main.get_by_text("视频", exact=True).click()
-    expect(page.get_by_label("选择 主帖视频.mp4")).not_to_be_checked()
-    main.get_by_text("图片", exact=True).click()
-    expect(dialog).to_contain_text("有 1 项被筛选隐藏")
-    click("取消隐藏项的勾选")
-    expect(button("下载所选 1 项")).to_be_enabled()
-    main.get_by_text("视频", exact=True).click()
-    expect(page.get_by_label("选择 主帖图片.jpg")).not_to_be_checked()
-    page.get_by_label("选择 主帖图片.jpg").check()
-    fixture.screen(page, "separate-library-filters")
-    click("下载所选 2 项")
-    click("加入队列")
-    expect(dialog).to_contain_text("下载来源")
-    assert created == [["1", "3"]]
+    dialog.get_by_role("button", name="评论区媒体", exact=True).click()
+    kinds.select_option("video")
+    expect(dialog.get_by_text("评论视频.mp4")).to_be_visible()
+    expect(dialog.get_by_text("主帖视频.mp4")).not_to_be_visible()
+    fixture.screen(page, "library-filters")
+    dialog.get_by_role("button", name="全部", exact=True).click()
+    kinds.select_option("")
+    expect(dialog.get_by_text("主帖视频.mp4")).to_be_visible()
+    expect(dialog.get_by_text("评论图片.jpg")).to_be_visible()
+    assert not created and not fixture.tasks and not fixture.rules
     page.keyboard.press("Escape")
 
     click("新建下载")
@@ -152,7 +169,7 @@ def verify(page):
     expect(page.get_by_label("替换文件.mp4")).not_to_be_checked()
     page.wait_for_timeout(500)
     assert steps == ["read", "next", "check"] * 2
-    assert len(created) == 2
+    assert created == [["7", "replacement"]]
     assert not fixture.errors, fixture.errors
 
 
@@ -165,6 +182,6 @@ if __name__ == "__main__":
         chrome = pw.chromium.launch(executable_path=str(fixture.CHROME) if fixture.CHROME.exists() else None)
         try:
             verify(chrome.new_page(locale="zh-CN", service_workers="block"))
-            print("Passed import reconciliation across reload, separate media filters and in-place bot edits.")
+            print("Passed import reconciliation across reload, read-only media browsing and in-place bot edits.")
         finally:
             chrome.close()
