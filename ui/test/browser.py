@@ -95,7 +95,18 @@ def handle(v):
         rules[:] = [rule]
         return rule
     if action == "scans":
-        return dict(items=list(scans.values()))
+        items = [dict(row) for row in scans.values() if not v.get("id") or row["id"] == v["id"]]
+        if v.get("summary"):
+            for item in items:
+                snapshot = item.pop("snapshot")
+                read, prepared = snapshot["read"], snapshot.get("prepared")
+                item["progress"] = dict(posts=len(read["posts"]), selected=len(read["selected"]),
+                                        files=len(prepared["selected"]) if prepared else None)
+                if item["kind"] == "import":
+                    item["progress"]["unconfirmed"] = len(snapshot.get("unconfirmed", []))
+                    if len(read["posts"]) == 1:
+                        item["progress"]["postTitle"] = read["posts"][0]["title"]
+        return dict(items=items)
     if action == "saveScan":
         scans[v["id"]] = dict(v, updated=now)
         return dict(ok=True, paused=v["state"] == "paused")
@@ -197,7 +208,7 @@ def assert_browse_only(view):
     for label in ("下载", "跟踪此帖", "订阅", "查看任务", "查看位置", "校验", "检查路径",
                   "本地已保存", "文件缺失", "更改目录", "默认保存到", prefs["dir"]):
         assert label not in text, (label, text)
-    assert not view.locator('input[type="checkbox"]').count()
+    assert not view.locator('input[type="checkbox"]:not(.library-tools .unseen input)').count()
 
 
 def flows(page):

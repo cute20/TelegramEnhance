@@ -224,6 +224,42 @@ async fn scan_headers_are_small_and_detailed_state_survives_a_bulk_pause() {
 }
 
 #[tokio::test]
+async fn library_drafts_stay_out_of_download_controls() {
+    let (_tmp, _, app) = setup();
+    let id = uid();
+    let snapshot = json!({
+        "read":{"posts":[post(5)],"selected":["42:5"],"done":true},
+        "imported":[],"unconfirmed":["42:5"]
+    });
+    call(&app, json!({"action":"saveScan","id":id,"kind":"import","state":"ready","title":"导入 · 旅行","snapshot":snapshot})).await;
+    let downloads = call(
+        &app,
+        json!({"action":"scans","kind":"download","summary":true}),
+    )
+    .await;
+    assert_eq!(downloads["items"], json!([]));
+    assert_eq!(call(&app, json!({"action":"pauseScope"})).await["scans"], 0);
+    let summary = json!({"action":"scans","summary":true,"kind":"import"});
+    let header = call(&app, summary.clone()).await;
+    assert_eq!(header["items"][0]["progress"]["postTitle"], "Post 5");
+    assert_eq!(header["items"][0]["progress"]["unconfirmed"], 1);
+    assert!(header["items"][0].get("snapshot").is_none());
+    // Earlier versions saved only the channel name and selection counts.
+    app.db
+        .write("0", |tx| {
+            let mut old: V = tx.need("scan", &id)?;
+            old["progress"] = json!({"posts":1,"selected":1,"files":null});
+            tx.put("scan", &id, &old)
+        })
+        .unwrap();
+    assert_eq!(call(&app, summary).await, header);
+    assert_eq!(
+        call(&app, json!({"action":"scans","id":id})).await["items"][0]["snapshot"],
+        snapshot
+    );
+}
+
+#[tokio::test]
 async fn work_index_rebuilds_and_drops_removed_and_finished_tasks() {
     let (tmp, _, app) = setup();
     let manual = call(&app, create(&tmp, vec![media(1, 7)])).await;

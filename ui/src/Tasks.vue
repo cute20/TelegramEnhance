@@ -138,8 +138,8 @@ function reopenScan(s: Scan) {
     const { items } = await api<{ items: Scan[] }>('scans', { id: s.id })
     const scan = items.find((row) => row.id === s.id)
     if (route.value.page !== 'task') return
-    if (!scan?.snapshot) throw new Error('选帖进度已变化，请刷新后再试。')
-    await navigate(scan.kind === 'import' ? { page: 'library', scan } : { page: 'editor', once: true, scan })
+    if (!scan?.snapshot || scan.kind !== 'download') throw new Error('下载草稿已变化，请刷新后再试。')
+    await navigate({ page: 'editor', once: true, scan })
   })
 }
 function op(t: Task) {
@@ -202,11 +202,11 @@ async function controls() {
   const seq = ++controlsVersion
   const [rules, list] = await Promise.all([
     api<{ items: SourceIssue[] }>('rules', { issuesOnly: true }),
-    api<{ items: Scan[] }>('scans', { summary: true }),
+    api<{ items: Scan[] }>('scans', { summary: true, kind: 'download' }),
   ])
   if (seq !== controlsVersion || route.value.page !== 'task') return
   sources.value = rules.items.filter((x) => x.state === 'attention' && x.sourceIssue !== false)
-  scans.value = list.items
+  scans.value = list.items.filter(s => s.kind === 'download')
 }
 async function inspect(id: string, start = 0) {
   const page = await api<TaskDetail>('task', { id, offset: start, limit })
@@ -376,7 +376,7 @@ function bulk(restore: boolean) {
         r.rules +
         ' 条订阅、' +
         r.scans +
-        ' 个扫描。保留已保存文件与断点。'
+        ' 个下载选帖进度。保留已保存文件与断点。'
       : '只恢复上次批量暂停且之后没有手动更改的工作。'
     if (
       !(await confirmAction(r ? '暂停全部下载和订阅？' : '恢复上次暂停？', text, r ? '确认暂停' : '确认恢复'))
@@ -395,7 +395,7 @@ function bulk(restore: boolean) {
 }
 function forgetScan(scan: Scan) {
   void run(async () => {
-    if (!(await confirmAction('移除这份选帖进度？', '仅移除这次扫描选择，不影响已创建的下载。', '移除')))
+    if (!(await confirmAction('丢弃这份下载草稿？', '仅清除本次选帖进度，已创建的下载和已保存的文件都会保留。', '丢弃草稿')))
       return
     await api('forgetScan', { id: scan.id })
     if (liveScan.value?.id === scan.id && liveScan.value.draft === drafts.download.value)
@@ -410,7 +410,6 @@ function forgetScan(scan: Scan) {
     <header>
       <div>
         <h1>{{ scope ? (route.ruleName || '订阅') + ' · 下载记录' : '下载任务' }}</h1>
-        <p>每批下载只列一次，空闲的订阅不占用队列。</p>
       </div>
       <div class="actions">
         <button class="ghost" :disabled="busy" @click="reload"><Icon name="refresh" />刷新</button>
@@ -421,17 +420,18 @@ function forgetScan(scan: Scan) {
       </div>
     </header>
     <div v-if="!scope && scans.length" class="box pad stack banner">
-      <h3>正在准备</h3>
+      <h3>下载草稿</h3>
       <div v-for="s in scans" :key="s.id" class="spread">
         <div class="grow break">
-          <strong>{{ s.title }}</strong
-          ><small class="block">{{ scanProgress(s) }} · {{ stamp(s.updated) }}</small>
+          <strong>{{ s.title }}</strong>
+          <span class="sub"> · {{ liveScan?.id === s.id && liveScan.reading ? '正在读取频道' : '尚未提交下载' }}</span>
+          <small class="block">{{ scanProgress(s) }} · {{ stamp(s.updated) }}</small>
         </div>
         <div class="actions">
           <button :disabled="busy" @click="reopenScan(s)">
             回到选帖</button>
           <button v-if="liveScan?.id === s.id && liveScan.reading" @click="liveScan.stop()">停止读取</button>
-          <button v-else :disabled="busy" class="ghost" @click="forgetScan(s)">移除</button>
+          <button v-else :disabled="busy" class="ghost" @click="forgetScan(s)">丢弃草稿</button>
         </div>
       </div>
     </div>

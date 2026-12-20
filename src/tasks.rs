@@ -369,7 +369,7 @@ fn scope(tx: &Tx) -> Result<Value> {
     let scans: Vec<_> = tx
         .list::<Value>("scan")?
         .into_iter()
-        .filter(|v| v["state"] == "ready")
+        .filter(|v| v["kind"] == "download" && v["state"] == "ready")
         .map(|v| v["id"].clone())
         .collect();
     Ok(json!({"rules":rules,"tasks":jobs,"scans":scans}))
@@ -758,6 +758,7 @@ impl App {
             for id in targets["scans"].as_array().context("扫描范围无效")? {
                 let id = id.as_str().unwrap();
                 if let Some(mut scan) = tx.get::<Value>("scan", id)?
+                    && scan["kind"] == "download"
                     && (!resume || scan["pauseAll"] == true)
                 {
                     scan["state"] = json!(if resume { "ready" } else { "paused" });

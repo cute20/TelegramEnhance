@@ -1,7 +1,7 @@
 {
   "name": "resource-desk",
   "private": true,
-  "version": "2.3.0",
+  "version": "2.3.1",
   "packageManager": "pnpm@11.25.0",
   "type": "module",
   "scripts": {

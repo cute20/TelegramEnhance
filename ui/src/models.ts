@@ -128,7 +128,7 @@ export interface Scan {
   kind: string
   updated: number
   state: 'ready' | 'paused'
-  progress?: { posts: number; selected: number; files?: number | null }
+  progress?: { posts: number; selected: number; files?: number | null; postTitle?: string; unconfirmed?: number }
   snapshot: unknown
 }
 export interface Rule {

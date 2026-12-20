@@ -19,6 +19,7 @@ import MediaPicture from './MediaPicture.vue'
 import MediaViewer from './MediaViewer.vue'
 import TelegramLink from './TelegramLink.vue'
 import ImportPosts from './ImportPosts.vue'
+import ImportDrafts from './ImportDrafts.vue'
 
 const api = useWorkspaceApi()
 provide(visibleCovers, new Map())
@@ -104,16 +105,10 @@ async function load() {
     if (n === version) error.value = message(err)
   }
 }
-watch(
-  route,
-  (next) => {
-    if (next.page === 'library' && next.scan) {
-      scan.value = next.scan
-      importing.value = true
-    }
-  },
-  { immediate: true },
-)
+function resumeImport(saved: Scan) {
+  scan.value = saved
+  importing.value = true
+}
 watch([q, chatId, filter, tags, selectedKind, order], () => {
   ++version
   clearTimeout(timer)
@@ -231,11 +226,12 @@ function act(op: 'forget' | 'seen', id: string) {
         <h1>资源库</h1>
         <span v-if="data?.total || clearable" class="sub">{{ data?.total ?? 0 }} 帖</span>
       </div>
-      <div v-if="data?.total || clearable" class="actions">
+      <div class="actions">
         <button v-if="data?.deletedCount" class="danger" :disabled="busy" @click="forgetDeleted">
           一键移除已删除主帖（{{ data.deletedCount }}）
         </button>
-        <button class="primary" @click="importing = true">
+        <ImportDrafts v-if="!importing" @resume="resumeImport" />
+        <button v-if="data?.total || clearable" class="primary" @click="importing = true">
           <Icon name="plus" />预览频道或主帖
         </button>
       </div>
@@ -253,9 +249,10 @@ function act(op: 'forget' | 'seen', id: string) {
         <option value="">全部媒体</option>
         <option v-for="(name, key) in mediaKinds" :key="key" :value="key">{{ name }}</option>
       </select>
-      <button class="unseen" :aria-pressed="filter === 'new'" @click="filter = filter === 'new' ? 'all' : 'new'">
-        <Icon v-if="filter === 'new'" name="tick" />有新增
-      </button>
+      <label class="choice unseen" title="按已收录的主帖附件和评论区媒体筛选，不会联网检查更新">
+        <input type="checkbox" v-model="filter" true-value="new" false-value="all" />
+        只看有新增媒体的帖子
+      </label>
       <label class="ordering">
         <Icon name="sort" />
         <select v-model="order" aria-label="排序方式">
@@ -270,6 +267,7 @@ function act(op: 'forget' | 'seen', id: string) {
       </div>
     </div>
     <div v-if="clearable" class="actions banner filters" aria-label="当前筛选">
+      <small v-if="filter === 'new' && data?.total">在帖子详情点「检查更新」后，新发现的主帖附件和评论区媒体会计入新增。标为已查看后，该帖会从此列表隐藏。</small>
       <small v-if="tags.length">同时包含</small>
       <button v-for="tag in tags" :key="tag" class="break" :aria-label="'移除标签 ' + tag" @click="toggleTag(tag)">
         {{ tag }} <Icon name="x" />
@@ -288,6 +286,11 @@ function act(op: 'forget' | 'seen', id: string) {
         </div>
         <button class="primary collect" @click="importing = true"><Icon name="search" />预览频道或主帖</button>
       </template>
+      <template v-else-if="data && filter === 'new'">
+        <h3>当前范围内没有待查看的新增媒体</h3>
+        <p>此筛选只查看已有记录。要查找新增附件或评论区媒体，请在帖子详情中读完评论，再点「检查更新」。</p>
+        <button class="link" @click="filter = 'all'">取消新增媒体筛选</button>
+      </template>
       <template v-else-if="data"
         ><h3>当前条件没有匹配结果</h3>
         <button class="link" @click="clear">清除全部筛选</button></template
@@ -301,7 +304,7 @@ function act(op: 'forget' | 'seen', id: string) {
           <MediaPicture :media="cover(p)" :placeholder="p.sourceStatus === 'deleted' ? '已保留收录内容' : undefined" />
           <span v-if="p.sourceStatus === 'deleted'" class="flag removed">原帖已删除</span>
           <span v-else-if="p.sourceStatus === 'unavailable'" class="flag unavailable">暂时不可访问</span>
-          <span v-else-if="p.unseen" class="flag">新增 {{ p.unseen }}</span>
+          <span v-else-if="p.unseen" class="flag">新增 {{ p.unseen }} 项媒体</span>
           <span v-if="p.files" class="media-count">
             <Icon :name="p.files > 1 ? 'layers' : cover(p)?.kind ?? 'file'" />{{ p.files }} 项
           </span>
@@ -360,7 +363,7 @@ function act(op: 'forget' | 'seen', id: string) {
         </div>
         <div v-if="!deleted || opened.unseen" class="actions">
           <button v-if="opened.unseen" class="link" :disabled="busy" @click="act('seen', opened.id)">
-            标为已查看
+            将本帖新增的 {{ opened.unseen }} 项标为已查看
           </button>
           <button v-if="!deleted" :disabled="busy" @click="run(update)">
             <Icon name="refresh" />{{ updateLabel }}
@@ -444,7 +447,7 @@ function act(op: 'forget' | 'seen', id: string) {
 }
 .library-tools {
   display: grid;
-  grid-template-columns: minmax(250px, 1fr) minmax(120px, 16%) 118px 92px 137px auto;
+  grid-template-columns: minmax(240px, 1fr) minmax(120px, 16%) 118px max-content 137px auto;
   align-items: center;
   gap: 10px;
   margin-bottom: 22px;
@@ -472,9 +475,9 @@ function act(op: 'forget' | 'seen', id: string) {
 .ordering svg { left: 10px; }
 .library-tools select { text-overflow: ellipsis; }
 .library-tools select,
-.query input[type=search],
-.unseen { border-radius: 10px; }
-.unseen { gap: 3px; padding: 0 8px; }
+.query input[type=search] { border-radius: 10px; }
+.unseen { gap: 7px; min-height: 44px; padding-inline: 4px; }
+.unseen:has(:checked) { color: var(--blue); }
 .views {
   display: flex;
   background: var(--soft);
@@ -607,9 +610,9 @@ function act(op: 'forget' | 'seen', id: string) {
 .library-detail :deep(header button) { min-width: 44px; }
 .library-detail :deep(header) { padding-block: 10px; }
 .library-detail :deep(.pad > details > summary) { line-height: 44px; }
-@container collection (max-width: 890px) {
+@container collection (max-width: 960px) {
   .library-tools {
-    grid-template-columns: minmax(0, 1fr) minmax(0, .85fr) 92px 137px;
+    grid-template-columns: minmax(0, 1fr) minmax(0, .85fr) max-content 137px;
     grid-template-areas: 'query query query views' 'channels type unseen sort';
   }
   .query { grid-area: query; }
@@ -619,20 +622,20 @@ function act(op: 'forget' | 'seen', id: string) {
   .unseen { grid-area: unseen; }
   .ordering { grid-area: sort; }
 }
-@container collection (max-width: 540px) {
+@container collection (max-width: 600px) {
   .library-header { gap: 10px; margin-bottom: 14px; }
   .library-header h1 { font-size: 23px; }
   .library-header .primary { padding-inline: 12px; }
   .library-header .actions { justify-content: flex-end; }
   .library-tools {
-    grid-template-columns: minmax(0, 1fr) minmax(166px, 1fr);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     grid-template-areas: 'query query' 'channels type' 'sort unseen';
     gap: 8px;
     margin-bottom: 16px;
   }
-  .library-tools .unseen { margin-right: 96px; }
-  .library-tools .views { grid-area: unseen; }
-  .library-tools .unseen svg { display: none; }
+  .library-tools .query { margin-right: 96px; }
+  .library-tools .views { grid-area: query; }
+  .library-tools .unseen { padding: 0; justify-self: end; }
   .ordering select { padding-left: 12px; }
   .ordering svg { display: none; }
   .library { gap: 20px; }
@@ -646,6 +649,14 @@ function act(op: 'forget' | 'seen', id: string) {
   .rows .byline span { display: block; }
   .rows .byline span:last-child::before { content: none; }
   .rows .cover :deep(.placeholder span) { display: none; }
+}
+@container collection (max-width: 370px) {
+  .library-tools {
+    grid-template-areas: 'query query' 'channels type' 'sort views' 'unseen unseen';
+  }
+  .library-tools .query { margin-right: 0; }
+  .library-tools .views { grid-area: views; }
+  .library-tools .unseen { justify-self: start; }
 }
 @container collection (max-width: 330px) {
   .library-header .sub { display: none; }

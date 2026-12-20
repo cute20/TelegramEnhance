@@ -210,6 +210,7 @@ def verify(page):
     button = lambda name: page.get_by_role("button", name=name, exact=True).first
     click = lambda name: button(name).click()
     dialog = page.get_by_role("dialog")
+    drafts = button("收录草稿（1）")
 
     click("预览频道或主帖")
     field = dialog.get_by_label("搜索频道或粘贴链接")
@@ -248,11 +249,44 @@ def verify(page):
     click("预览频道或主帖")
     field.fill(post_link)
     click("只看这条主帖")
-    expect(dialog.get_by_label("选中当前已读取的 1 帖")).to_be_checked()
+    single = dialog.get_by_label("选中当前已读取的 1 帖")
+    expect(single).not_to_be_checked()
     expect(dialog.get_by_text(private_post(199)["title"], exact=True)).to_be_visible()
     dialog.get_by_role("button", name="预览", exact=True).click()
     expect_telegram(dialog, post_link)
     expect(dialog.get_by_role("link")).to_have_count(1)
+    page.keyboard.press("Escape")
+    expect(dialog).not_to_be_visible()
+    expect(drafts).to_have_count(0)
+    assert not any(r["action"] in {"import", "saveScan"} for r in requests)
+
+    # Explicitly selecting a post saves a draft even in an empty library.
+    click("预览频道或主帖")
+    field.fill(post_link)
+    click("只看这条主帖")
+    single.check()
+    page.keyboard.press("Escape")
+    drafts.click()
+    expect(dialog).to_contain_text(private["title"])
+    expect(dialog).to_contain_text(private_post(199)["title"])
+    expect(dialog).to_contain_text("已选 1 帖")
+    fixture.screen(page, "library-drafts")
+    click("丢弃草稿")
+    dialog.last.get_by_role("button", name="取消", exact=True).click()
+    expect(button("继续选帖")).to_be_visible()
+    assert len(fixture.scans) == 1
+    click("丢弃草稿")
+    dialog.last.get_by_role("button", name="丢弃草稿", exact=True).click()
+    expect(button("继续选帖")).not_to_be_visible()
+    assert not fixture.scans and not imports and not fixture.library
+    if dialog.count():
+        page.keyboard.press("Escape")
+    expect(drafts).to_have_count(0)
+
+    click("预览频道或主帖")
+    field.fill(post_link)
+    click("只看这条主帖")
+    expect(single).not_to_be_checked()
     # Hold the first history response until the user asks to pause.
     pending = []
     def pause_first(route):
@@ -298,16 +332,26 @@ def verify(page):
         uses = [r for r in requests if link in str(r)]
         assert len(uses) == 1 and uses[0]["action"] == "resolve" and uses[0]["libraryPreview"] is True
     page.reload()
+    expect(drafts).to_be_visible()
     click("下载任务")
-    click("回到选帖")
+    expect(page.get_by_text("还没有下载批次", exact=True)).to_be_visible()
+    expect(page.locator("#main > section:visible")).not_to_contain_text(fixture.channel["title"])
+    expect(button("回到选帖")).to_have_count(0)
+    expect(drafts).to_have_count(0)
+    click("资源库")
+    drafts.click()
+    expect(dialog).to_contain_text(fixture.channel["title"])
+    expect(dialog).to_contain_text("已选 5 帖")
+    click("继续选帖")
     expect(dialog.get_by_label("选中当前已读取的 5 帖")).to_be_checked()
     click("收录所选 5 帖")
     expect(dialog).to_contain_text("已选待处理 2 帖 · 未确认 3 帖")
     expect(button("核对收录结果")).to_be_enabled()
     assert next(iter(fixture.scans.values()))["snapshot"]["unconfirmed"] == ["1", "2", "3"]
     page.reload()
-    click("下载任务")
-    click("回到选帖")
+    drafts.click()
+    expect(dialog).to_contain_text("有 3 帖待核对收录结果")
+    click("继续选帖")
     expect(button("收录所选 5 帖")).not_to_be_visible()
     click("核对收录结果")
     expect(dialog).to_contain_text("本机服务未响应")
@@ -317,6 +361,7 @@ def verify(page):
     assert checks == [["1", "2", "3"]] * 2 and imports == [["1", "2", "3"]]
     click("收录所选 3 帖")
     expect(dialog).not_to_be_visible()
+    expect(drafts).to_have_count(0)
     assert imports == [["1", "2", "3"], ["3", "4", "5"]] and not fixture.scans
     assert [p["id"] for p in fixture.library] == ["1", "2", "3", "4", "5"]
 
@@ -366,6 +411,17 @@ def verify(page):
     expect(dialog.get_by_text("评论图片.jpg")).to_be_visible()
     assert not created and not fixture.tasks and not fixture.rules
     page.keyboard.press("Escape")
+
+    # Unselected posts in the same channel must not keep a completed draft alive.
+    click("预览频道或主帖")
+    field.fill(post_link)
+    click("预览整个频道")
+    expect(dialog).to_contain_text("频道已读完 · 21 帖")
+    dialog.get_by_role("checkbox", name=private_post(210)["title"]).check()
+    click("收录所选 1 帖")
+    expect(dialog).not_to_be_visible()
+    expect(drafts).to_have_count(0)
+    assert imports[-1] == ["210"] and not fixture.scans
     verify_deleted_posts(page)
 
     click("新建下载")

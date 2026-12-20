@@ -34,6 +34,7 @@ const unconfirmed = ref<string[]>(initial?.unconfirmed ?? [])
 const remainingCount = computed(() =>
   read.value.selected.filter((id) => !unconfirmed.value.includes(id) && !failures.value.some((f) => f.id === id)).length,
 )
+const hasDraft = computed(() => read.value.selected.length > 0 || unconfirmed.value.length > 0)
 const title = (id: string) => read.value.posts.find((p) => p.id === id)?.title ?? '主帖'
 const reading = ref(false)
 function changeSource(value: string) {
@@ -49,9 +50,8 @@ function changeSource(value: string) {
 }
 async function save(active = false, resume = false) {
   if (!read.value.channel || !managed.value) return
-  // Browsing a channel alone must not create a task or a saved selection.
-  if (!persisted.value && !read.value.selected.length && !unconfirmed.value.length) return
-  if (!active && read.value.done && imported.value.length === read.value.posts.length) {
+  // A draft tracks the selection, not every unselected post in the channel.
+  if (!hasDraft.value) {
     if (persisted.value) await api('forgetScan', { id: scanId.value })
     persisted.value = false
     return
@@ -60,7 +60,7 @@ async function save(active = false, resume = false) {
   const savedSource = single.value ? read.value.source.split(/[?#]/)[0] : read.value.channel.id
   const reply = await api<{ paused: boolean }>('saveScan', {
     id: scanId.value,
-    title: '导入 · ' + read.value.channel.title,
+    title: read.value.channel.title,
     kind: 'import',
     state: active ? 'ready' : 'paused',
     resume,
@@ -79,7 +79,7 @@ function previewPost() {
     const post = await api<Post>('post', { source: link })
     read.value = {
       source: link, channel: { title: post.channelTitle, id: post.chatId, managed: post.managed },
-      posts: [post], selected: post.managed ? [post.id] : [], done: true, cursor: null,
+      posts: [post], selected: [], done: true, cursor: null,
     }
   })
 }
@@ -252,9 +252,10 @@ onUnmounted(() => {
           :blocked="imported"
         />
         <p v-else-if="read.done">此频道暂无可查看的主帖。</p>
-        <div v-if="!reading && (read.selected.length || persisted)" class="spread summary">
-          <small>关闭后可在「正在准备」中继续选帖。</small>
-          <button class="link" :disabled="busy" @click="abandon">丢弃本次选帖进度</button>
+        <div v-if="!reading && !adding && (hasDraft || persisted)" class="spread summary">
+          <small v-if="hasDraft">关闭后会保存勾选，可在资源库的「收录草稿」中继续。</small>
+          <small v-else>已取消全部勾选，关闭后将清除此草稿。</small>
+          <button class="link" :disabled="busy" @click="abandon">丢弃草稿</button>
         </div>
       </template>
     </template>

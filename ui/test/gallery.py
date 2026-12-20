@@ -60,7 +60,8 @@ def verify(page):
     second = dict(fixture.media(7), thumbnail=True, name="山间清晨.jpg", kind="photo")
     comment = dict(fixture.media(8, "comment"), thumbnail=True, name="远行记录.mp4",
                    chatId="-1000000345678", threadId=str(9 << 20), postId="1")
-    posts[0].update(main=[posts[0]["cover"], second], files=3, albumId="11")
+    comment["unseen"] = True
+    posts[0].update(main=[posts[0]["cover"], second], files=3, albumId="11", unseen=1)
     files["1"].extend([second, comment])
     fallback = fixture.handle
     calls = []
@@ -68,6 +69,11 @@ def verify(page):
     def handle(body):
         calls.append(body)
         action = body["action"]
+        if action == "seen":
+            assert body["id"] == "1"
+            posts[0]["unseen"] = 0
+            comment["unseen"] = False
+            return dict(ok=True)
         if action not in ("library", "libraryPost", "thumbnail"):
             return fallback(body)
         assert body["accountId"] == "sample" and body["generation"] == 3
@@ -82,6 +88,8 @@ def verify(page):
             return dict(item, cursor=None, media=files[body["id"]])
         items = []
         for post in posts:
+            if body.get("filter") == "new" and not post["unseen"]:
+                continue
             matches = [m for m in files[post["id"]] if (not body.get("kind") or m["kind"] == body["kind"])
                        and body.get("q", "") in post["title"] + m["name"]]
             if matches:
@@ -154,6 +162,25 @@ def verify(page):
     expect(viewer.locator(".media-grid img")).to_have_count(3)
     fixture.screen(page, "gallery-details")
     page.keyboard.press("Escape")
+
+    # The control filters existing posts locally. Opening one doesn't clear
+    # its badge, and marking the post affects neither Telegram nor downloads.
+    new_media = page.get_by_role("checkbox", name="只看有新增媒体的帖子")
+    expect(new_media).not_to_be_checked()
+    new_media.check()
+    expect(cards).to_have_count(1)
+    expect(cards).to_contain_text("新增 1 项媒体")
+    fixture.screen(page, "gallery-new-media")
+    cards.get_by_role("button", name="查看详情").click()
+    expect(viewer.locator(".media-grid .flag")).to_have_text("新增")
+    viewer.get_by_role("button", name="将本帖新增的 1 项标为已查看").click()
+    expect(viewer.locator(".media-grid .flag")).to_have_count(0)
+    page.keyboard.press("Escape")
+    expect(page.get_by_text("当前范围内没有待查看的新增媒体")).to_be_visible()
+    page.get_by_role("button", name="取消新增媒体筛选").click()
+    expect(new_media).not_to_be_checked()
+    expect(cards).to_have_count(len(posts))
+    assert [r["id"] for r in calls if r["action"] == "seen"] == ["1"]
 
     sort = page.get_by_label("排序方式", exact=True)
     sort.select_option("oldest")

@@ -24,7 +24,8 @@
 - `checkDir` probes write access. With `{dir,media,dup,repair?}` it also returns `estimate:{queued,known,within,count,bytes,targetShort,cacheShort}`. The first three fields count queued items, prior receipts and repeats within the selection. Shortfalls are bytes. Space is checked again on download.
 - `task` includes `revision` and `partialBytes`. Use `taskAction {op:"relocate",id,revision,dir,restartPartial?}` on a paused task. Verified partial files are copied by default. Set `restartPartial:true` only after confirming that unfinished files should start over. Completed files and the original partial files stay in place. Resume separately.
 - `pauseAll` adds `stopping` for workers still stopping. `locate` accepts `taskId` to select a specific saved copy.
-- `library` accepts `tags:string[]` in addition to channel and text filters. All selected tags must match. `scans {summary:true}` returns progress without snapshots. Use `scans {id}` to retrieve a saved selection for resumption.
+- `library` accepts `tags:string[]` in addition to channel and text filters. All selected tags must match. `filter:"new"` selects locally indexed posts with unseen media. Only `seen {id}` clears the flags for the entire post.
+- `scans {summary:true,kind?}` returns progress without snapshots. Use `kind:"import"` for library drafts and `kind:"download"` for download selections. Omitting the kind lists both. Import summaries include an unconfirmed count and single-post title when available. Use `scans {id}` to resume one draft. Bulk download pause and restore exclude library drafts.
 - Subscription results add `busy`, `postKey` when available, `heldCount` and `blockedCount`. `review` excludes blocked threads. `reviews` includes `manual` to distinguish threads needing attention from automatic retries.
 
 ## Requests and responses

@@ -952,17 +952,29 @@ impl App {
             "locate" | "verify" => self.local_action(s, action, required(v, "id")?).await,
             "scans" => self.db.read(&s.0, |tx| {
                 let id = text(v, "id");
+                let kind = text(v, "kind");
+                ensure!(matches!(kind, "" | "import" | "download"), "草稿类型无效。");
                 let mut items = if id.is_empty() {
                     tx.list::<V>("scan")?
                 } else {
                     vec![tx.need::<V>("scan", id)?]
                 };
+                items.retain(|row| kind.is_empty() || row["kind"] == kind);
                 for item in &mut items {
                     if v["summary"] == true {
                         if let Some(obj) = item.as_object_mut()
                             && let Some(snapshot) = obj.remove("snapshot")
                         {
                             obj.insert("progress".into(), scan_progress(&snapshot));
+                        } else if item["kind"] == "import"
+                            && item["progress"]["posts"] == 1
+                            && item["progress"].get("postTitle").is_none()
+                            && let Some(snapshot) =
+                                tx.get::<V>("scanPayload", required(item, "id")?)?
+                        {
+                            // Older single-post drafts only named the channel. Resolve
+                            // their titles without opening whole-channel payloads.
+                            item["progress"] = scan_progress(&snapshot);
                         }
                     } else if item["snapshot"].is_null() {
                         item["snapshot"] = tx.need("scanPayload", required(item, "id")?)?;
@@ -1086,9 +1098,17 @@ fn safe_scan(v: &V) -> bool {
 
 fn scan_progress(snapshot: &V) -> V {
     let count = |value: &V| value.as_array().map(Vec::len);
-    json!({"posts":count(&snapshot["read"]["posts"]),
-           "selected":count(&snapshot["read"]["selected"]),
-           "files":count(&snapshot["prepared"]["selected"])})
+    let read = &snapshot["read"];
+    let mut progress = json!({"posts":count(&read["posts"]),
+        "selected":count(&read["selected"]),
+        "files":count(&snapshot["prepared"]["selected"])});
+    if snapshot["imported"].is_array() {
+        progress["unconfirmed"] = json!(count(&snapshot["unconfirmed"]).unwrap_or_default());
+        if count(&read["posts"]) == Some(1) {
+            progress["postTitle"] = json!(text(&read["posts"][0], "title"));
+        }
+    }
+    progress
 }
 
 fn save_scan(tx: &mut Tx, v: &V) -> Result<V> {
