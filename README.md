@@ -25,7 +25,7 @@ sudo apt install ./telegram-enhance_2.4.0-1_amd64.deb
 - 日常运行不需要安装 Rust、Node.js 或 Java。首次从 Git 获取源码时，请先按照下方说明构建。版本号见「设置 → 本机服务」。
 - 启动程序在回环地址使用随机端口打开浏览器。需要新标签页时再次启动，已有后台会复用。不要把启动链接或运行标记分享给别人。不要用固定端口或直接打开打包后的 HTML。
 - 第一次使用需配置自己的 Telegram API ID、API Hash，选择联网方式并完成账号验证。使用时请遵守 Telegram 的使用条件和来源权限。
-- 关闭网页后下载仍继续。请在应用中使用「退出应用」安全结束后台。正常退出保留账号和任务。断开不会注销。注销将需要重新登录。
+- 关闭网页后下载仍继续。点左侧栏「设置」上方的「退出应用」，确认后即可停止后台下载和订阅检查。侧栏收起时点电源图标，手机上该图标在页面右上角。正常退出保留账号和任务。断开不会注销。注销将需要重新登录。
 - `--home` 可指定独立的可写数据目录，Ubuntu 上应使用当前用户所有、权限为 700 的目录。`--no-browser` 可关闭自动打开网页。请勿在两个系统间复制登录数据，也不要指向旧 Java 项目的数据目录。
 
 ## 下载与订阅
@@ -82,7 +82,7 @@ sudo apt install ./telegram-enhance_2.4.0-1_amd64.deb
 | Windows x64 | `.\build.cmd` | `out\TelegramEnhance.exe` 和同目录的运行文件 |
 | Ubuntu 桌面版 amd64 | `.\build-ubuntu.cmd` | `out-ubuntu\telegram-enhance_<版本>-1_amd64.deb` |
 
-Windows 构建会运行测试。更新前先在「设置」中退出正在运行的 Windows 应用。Ubuntu 构建通过 rustup 添加 Linux 编译目标，下载并校验 Zig、[cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild)、[nFPM](https://nfpm.goreleaser.com/docs/configuration/) 和 Linux 版 TDLib。构建工具缓存在 `target\ubuntu`，无需安装 Ubuntu、WSL 或 Docker。交叉编译过程不运行 Ubuntu 程序，也不会更新 Windows 发布目录。
+Windows 构建会运行测试。更新前先点「退出应用」退出正在运行的 Windows 应用。Ubuntu 构建通过 rustup 添加 Linux 编译目标，下载并校验 Zig、[cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild)、[nFPM](https://nfpm.goreleaser.com/docs/configuration/) 和 Linux 版 TDLib。构建工具缓存在 `target\ubuntu`，无需安装 Ubuntu、WSL 或 Docker。交叉编译过程不运行 Ubuntu 程序，也不会更新 Windows 发布目录。
 
 **Windows 开发运行**。首次准备开发资源，或修改了前端代码后，执行第一行。仅修改 Rust 代码时直接执行第二行。Cargo 会编译并启动开发版，和发布版共用当前目录下的 `local`。需要独立测试时可使用 `cargo run --locked -- --home "D:\TestDesk"`。
 

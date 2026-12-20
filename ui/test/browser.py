@@ -211,6 +211,16 @@ def assert_browse_only(view):
     assert not view.locator('input[type="checkbox"]:not(.library-tools .unseen input)').count()
 
 
+def cancel_exit(page, location):
+    assert page.get_by_role("button", name="退出应用", exact=True).count() == 1
+    page.locator(location).get_by_role("button", name="退出应用", exact=True).click()
+    dialog = page.get_by_role("dialog", name="退出资源台？")
+    dialog.get_by_role("button", name="确认退出").wait_for()
+    dialog.get_by_role("button", name="取消").click()
+    dialog.wait_for(state="hidden")
+    assert not any(c["action"] == "quit" for c in calls)
+
+
 def flows(page):
     page.set_default_timeout(4000)
     page.route("**/*", intercept)
@@ -244,6 +254,13 @@ def flows(page):
     assert library_view.get_by_role("button").count() == 1
     button("预览频道或主帖").wait_for()
     screen(page, "empty")
+    cancel_exit(page, "#sidebar")
+    click("收起侧栏")
+    cancel_exit(page, "#sidebar")
+    click("展开侧栏")
+    page.set_viewport_size(dict(width=375, height=812))
+    cancel_exit(page, ".mobile-head")
+    page.set_viewport_size(dict(width=1366, height=800))
     click("自动订阅")
     click("新建订阅")
     page.get_by_label("搜索频道或粘贴链接").fill("@example")
@@ -333,6 +350,7 @@ def flows(page):
     click("设置")
     button("注销本机登录").wait_for()
     screen(page, "settings")
+    cancel_exit(page, "#sidebar")
     secrets = page.evaluate("JSON.stringify([window.localStorage, window.sessionStorage])")
     assert all(s not in secrets for s in ["?start=", "0"*32, "+10000000", "bot-session"])
     click("新建下载")

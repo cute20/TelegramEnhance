@@ -100,6 +100,9 @@ nav { display: grid; gap: 5px; }
 .tone-4 { --tone: var(--violet); }
 .system { margin-top: auto; flex-wrap: wrap; gap: 8px; }
 .system .way { flex: 1; }
+.system .quit { flex: none; width: 100%; }
+.quit { color: var(--red); }
+.quit:hover { color: var(--red); background: color-mix(in srgb, var(--red) 9%, var(--surface)); }
 .profile {
   width: 100%;
   border-top: 1px solid var(--line);
@@ -155,7 +158,7 @@ nav { display: grid; gap: 5px; }
     overflow: visible;
   }
   nav, .system { display: contents; }
-  .wordmark, .profile, .shortcuts, .system .shell-icon { display: none; }
+  .wordmark, .profile, .shortcuts, .system .shell-icon, .system .quit { display: none; }
   .way, .new-job {
     font-size: 12px;
     flex-direction: column;
@@ -178,4 +181,8 @@ nav { display: grid; gap: 5px; }
   .mobile-head .connection { margin-left: auto; white-space: nowrap; }
   .mobile-head .shell-icon { margin: 0; }
   :global(html) { scroll-padding-bottom: calc(80px + env(safe-area-inset-bottom)); }
+}
+@media (max-width: 355px) {
+  .mobile-head .connection { display: none; }
+  .mobile-head strong { margin-right: auto; }
 }

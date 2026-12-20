@@ -7,7 +7,6 @@ import Connection from './Connection.vue'
 import Icon from './Icon.vue'
 const api = useWorkspaceApi()
 const props = defineProps<{ current: Status }>()
-defineEmits<{ quit: [] }>()
 const prefs = ref({ ...props.current.prefs })
 const { run, busy, error } = useBusy()
 const diagnostics = ref<{
@@ -174,8 +173,6 @@ function clear() {
           <p v-if="checking" role="status">正在检查当前账号的记录，已读取 {{ seen }} 条…</p>
           <p v-else-if="checkResult" role="status">{{ checkResult }}</p>
           <p class="sub">只读检查当前账号的本地记录和下载队列。</p>
-          <p class="sub">关闭页面后后台会继续运行。退出应用会停止下载和订阅检查。</p>
-          <button class="danger" @click="$emit('quit')">退出应用</button>
         </section>
       </div>
     </div>

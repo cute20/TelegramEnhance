@@ -120,6 +120,9 @@ function showSettings() {
       </div>
     </section>
     <div class="system">
+      <button class="way quit" aria-label="退出应用" title="退出应用" @click="$emit('quit')">
+        <Icon name="power" /><span>退出应用</span>
+      </button>
       <button class="way" :class="{ on: active === 'settings' }" aria-label="设置" title="设置"
         :aria-current="active === 'settings' ? 'page' : undefined" @click="showSettings">
         <Icon name="settings" /><span>设置</span>
@@ -152,6 +155,9 @@ function showSettings() {
       <button class="shell-icon" :aria-label="themeLabel" :title="themeLabel" @click="switchTheme">
         <Icon :name="theme === 'light' ? 'moon' : 'sun'" />
       </button>
+      <button class="shell-icon quit" aria-label="退出应用" title="退出应用" @click="$emit('quit')">
+        <Icon name="power" />
+      </button>
     </div>
     <div role="alert" class="alert banner" v-if="current.backgroundError">
       <span>后台运行异常 · {{ current.backgroundError }}</span>
@@ -173,7 +179,7 @@ function showSettings() {
       v-model:channel="libraryChannel" @channels="channels = $event" />
     <Tasks v-if="visited.has('task')" v-show="route.page === 'task'" />
     <Subscriptions v-if="visited.has('sub')" v-show="route.page === 'sub'" />
-    <Preferences v-if="route.page === 'settings'" :current="current" @quit="$emit('quit')" />
+    <Preferences v-if="route.page === 'settings'" :current="current" />
     <template v-for="(slot, index) in slots" :key="index">
       <KeepAlive v-if="slot.value" :max="1">
         <Editor

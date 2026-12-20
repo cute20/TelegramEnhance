@@ -5,7 +5,7 @@ $out = Join-Path $PSScriptRoot 'out'
 function Assert-ReleaseStopped {
     $running = @(Get-Process -Name TelegramEnhance -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Path)
     if ($running -contains (Join-Path $out 'TelegramEnhance.exe')) {
-        throw 'Exit TelegramEnhance from Settings before rebuilding the release.'
+        throw 'Exit TelegramEnhance from the sidebar before rebuilding the release.'
     }
 }
 function Invoke-CheckedBuild {
