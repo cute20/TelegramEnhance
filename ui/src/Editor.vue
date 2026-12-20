@@ -12,6 +12,7 @@ import {
   useCreation,
 } from './session'
 import {
+  allMediaKinds,
   bytes,
   conflictPrompt,
   content,
@@ -20,7 +21,7 @@ import {
   downloadEstimate,
   dupNames,
   isPostLink,
-  mediaKinds,
+  mediaLabel,
   rangeLabel,
   scopeChanged,
   timeRange,
@@ -30,6 +31,7 @@ import type { Route, Rule, SourceKind, Subscription, Task } from './models'
 import Icon from './Icon.vue'
 import Modal from './Modal.vue'
 import ChannelInput from './ChannelInput.vue'
+import MediaKindPicker from './MediaKindPicker.vue'
 import SourcePreview from './SourcePreview.vue'
 import BotPreview from './BotPreview.vue'
 
@@ -64,7 +66,6 @@ watch(
 )
 const readButtons = ref<HTMLElement>(),
   summary = ref<HTMLElement>()
-const botKinds = computed(() => form.value.comments.map((k) => mediaKinds[k]).join('、'))
 const fileCount = computed(() => picked.value?.files.length ?? 0)
 const total = computed(() => picked.value?.files.reduce((s, f) => s + f.size, 0) ?? 0)
 const hasMedia = computed(() => !!(form.value.main.length || form.value.comments.length))
@@ -126,7 +127,7 @@ function switchSource(kind: SourceKind, source?: string) {
       main: kind === 'bot' ? [] : prev.main,
       comments:
         kind === 'bot'
-          ? ['video', 'photo', 'audio', 'document', 'other']
+          ? [...allMediaKinds]
           : prev.comments.length
             ? prev.comments
             : ['video'],
@@ -387,24 +388,19 @@ onUnmounted(() => window.removeEventListener('beforeunload', guard))
             </template>
           </fieldset>
         </div>
-        <div class="pad stack">
+        <div class="pad stack media-options">
           <h3 class="sectionTitle"><Icon name="filter" />下载内容</h3>
-          <fieldset v-if="!fresh && !botMode" :disabled="cannotStart">
-            <legend>主帖附件</legend>
-            <div class="chips">
-              <label v-for="(label, key) in mediaKinds" :key="key"
-                ><input type="checkbox" v-model="form.main" :value="key" />{{ label }}</label
-              >
-            </div>
-          </fieldset>
-          <fieldset :disabled="cannotStart">
-            <legend>{{ botMode ? '文件类型' : '评论区媒体' }}</legend>
-            <div class="chips">
-              <label v-for="(label, key) in mediaKinds" :key="key"
-                ><input type="checkbox" v-model="form.comments" :value="key" />{{ label }}</label
-              >
-            </div>
-          </fieldset>
+          <MediaKindPicker
+            v-if="!fresh && !botMode"
+            v-model="form.main"
+            legend="主帖附件"
+            :disabled="cannotStart"
+          />
+          <MediaKindPicker
+            v-model="form.comments"
+            :legend="botMode ? '文件类型' : '评论区媒体'"
+            :disabled="cannotStart"
+          />
           <small :class="{ bad: !hasMedia }">{{
             !hasMedia
               ? '请至少选一种媒体。'
@@ -485,7 +481,7 @@ onUnmounted(() => window.removeEventListener('beforeunload', guard))
           <dt>范围</dt>
           <dd>{{ range }}</dd>
           <dt>下载内容</dt>
-          <dd>{{ botMode ? botKinds : content(form) }}</dd>
+          <dd>{{ botMode ? mediaLabel(form.comments) : content(form) }}</dd>
           <template v-if="form.filter"
             ><dt>主帖包含</dt>
             <dd>{{ form.filter }}</dd></template

@@ -692,21 +692,25 @@ fieldset small,
   min-height: 44px;
   cursor: pointer;
 }
+.media-options {
+  container: media-options / inline-size;
+}
 .chips {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 7px;
 }
 .chips label {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
   position: relative;
   cursor: pointer;
   background: var(--surface);
   min-height: 44px;
   border: 1px solid var(--control-line);
-  padding: 7px 12px;
+  padding: 7px 5px;
   border-radius: 8px;
   font-weight: 450;
 }
@@ -726,7 +730,7 @@ fieldset small,
   position: absolute;
   opacity: 0;
 }
-.chips label::before {
+.chips label:has(:checked)::before {
   content: '';
   width: 9px;
   height: 5px;
@@ -734,10 +738,6 @@ fieldset small,
   border-width: 0 0 2px 2px;
   transform: rotate(-45deg);
   margin-top: -3px;
-  opacity: 0;
-}
-.chips label:has(:checked)::before {
-  opacity: 1;
 }
 summary {
   font-weight: 550;
@@ -1062,20 +1062,27 @@ dialog .pad {
 main:has(#editForm) header {
   margin-bottom: 18px;
 }
-@media (min-width: 1050px) {
-  #editForm fieldset:not(.form-stack) {
+@container media-options (min-width: 26rem) {
+  .chips {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+@container media-options (min-width: 32rem) {
+  .media-options fieldset {
     display: flex;
     gap: 12px;
     align-items: center;
   }
-  #editForm legend {
+  .media-options legend {
     float: left;
-    min-width: 83px;
+    min-width: 5em;
     margin: 0;
   }
-  #editForm .chips label {
-    padding: 7px 10px;
+  .chips {
+    flex: 1;
   }
+}
+@media (min-width: 1050px) {
   #editForm .grid {
     grid-template-columns: 1fr 1fr;
   }

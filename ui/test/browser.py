@@ -221,6 +221,28 @@ def cancel_exit(page, location):
     assert not any(c["action"] == "quit" for c in calls)
 
 
+def check_media_selection(page):
+    main = page.get_by_role("group", name="主帖附件")
+    comments = page.get_by_role("group", name="评论区媒体")
+    main.get_by_text("全部", exact=True).click()
+    page.get_by_text("主帖全部媒体 + 评论视频", exact=True).wait_for()
+    comments.get_by_text("全部", exact=True).click()
+    page.get_by_text("主帖全部媒体 + 评论全部媒体", exact=True).wait_for()
+    main.get_by_text("图片", exact=True).click()
+    assert not main.get_by_label("全部", exact=True).is_checked()
+    assert comments.get_by_label("全部", exact=True).is_checked()
+    main.get_by_text("图片", exact=True).click()
+    assert main.get_by_label("全部", exact=True).is_checked()
+    main.get_by_text("全部", exact=True).click()
+    page.get_by_text("评论全部媒体", exact=True).wait_for()
+    comments.get_by_text("全部", exact=True).click()
+    page.get_by_text("请至少选一种媒体。", exact=True).wait_for()
+    page.get_by_role("button", name="保存并启用").click()
+    page.get_by_role("alert").filter(has_text="至少选择一种要下载的媒体。").wait_for()
+    assert not rules
+    comments.get_by_text("视频", exact=True).click()
+
+
 def flows(page):
     page.set_default_timeout(4000)
     page.route("**/*", intercept)
@@ -268,6 +290,7 @@ def flows(page):
     page.get_by_label("搜索频道或粘贴链接").fill("@other_channel")
     click("继续填写")
     assert page.get_by_label("搜索频道或粘贴链接").input_value() == "@example"
+    check_media_selection(page)
     click("试匹配")
     page.get_by_text("试匹配 2 帖", exact=False).wait_for()
     screen(page, "editor")
@@ -287,8 +310,9 @@ def flows(page):
     page.get_by_label("搜索频道或粘贴链接").fill("@example")
     # A main-post-only selection must not request any comments.
     count = sum(c["action"] == "comments" for c in calls)
-    page.get_by_role("group", name="主帖附件").get_by_text("视频").click()
+    page.get_by_role("group", name="主帖附件").get_by_text("全部", exact=True).click()
     page.get_by_role("group", name="评论区媒体").get_by_text("视频").click()
+    page.get_by_text("主帖全部媒体", exact=True).wait_for()
     click("预览并选文件")
     page.get_by_label("选中当前已读取的 2 帖").check()
     click("准备所选文件")

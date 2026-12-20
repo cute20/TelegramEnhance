@@ -7,6 +7,14 @@ export const mediaKinds: Record<Kind, string> = {
   document: '文档',
   other: '其他',
 }
+export const allMediaKinds = Object.keys(mediaKinds) as readonly Kind[]
+export function hasAllKinds(kinds: Kind[]) {
+  return allMediaKinds.every((kind) => kinds.includes(kind))
+}
+export function mediaLabel(kinds: Kind[]) {
+  if (!kinds.length) return '尚未选择'
+  return hasAllKinds(kinds) ? '全部媒体' : kinds.map((kind) => mediaKinds[kind]).join('、')
+}
 export const dupNames: Record<Duplicate, string> = { skip: '跳过已下载的文件', keep: '重复文件另存' }
 export const taskStates: Record<Task['state'], string> = {
   queued: '排队中',
@@ -34,9 +42,8 @@ export function rangeLabel(s: Pick<Rule, 'range' | 'kind'>) {
   return s.kind === 'post' ? (s.range === 'new' ? '仅跟踪新增评论' : '含现有内容及新增评论') : ranges[s.range]
 }
 export function content(s: Pick<Rule, 'main' | 'comments'>) {
-  const label = (k: Kind[]) => (k.length === 5 ? '全部媒体' : k.map((x) => mediaKinds[x]).join('、'))
   return (
-    [s.main.length ? '主帖' + label(s.main) : '', s.comments.length ? '评论' + label(s.comments) : '']
+    [s.main.length ? '主帖' + mediaLabel(s.main) : '', s.comments.length ? '评论' + mediaLabel(s.comments) : '']
       .filter(Boolean)
       .join(' + ') || '尚未选择'
   )
