@@ -54,6 +54,7 @@ export interface Channel {
   id: string
   title: string
   managed: boolean
+  username?: string | null
 }
 export type Kind = 'video' | 'photo' | 'audio' | 'document' | 'other'
 export interface Media {

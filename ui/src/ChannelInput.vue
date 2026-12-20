@@ -11,10 +11,11 @@ const channels = shallowRef<Channel[]>([])
 const focus = ref(false),
   partial = ref(false)
 const id = useId()
+const hasLink = computed(() => model.value.includes('/'))
 const visible = computed(() =>
   channels.value.filter((c) => {
-    const q = model.value.toLowerCase().trim()
-    return (!props.managedOnly || c.managed) && (!q || [c.id, c.title].join(' ').toLowerCase().includes(q))
+    const q = hasLink.value ? '' : model.value.toLowerCase().trim().replace(/^@/, '')
+    return (!props.managedOnly || c.managed) && (!q || [c.id, c.title, c.username].join(' ').toLowerCase().includes(q))
   }),
 )
 function load() {
@@ -34,12 +35,12 @@ function load() {
         :id="id"
         v-model="model"
         :readonly="readonly"
-        :list="id + '-list'"
+        :list="hasLink ? undefined : id + '-list'"
         autocomplete="off"
-        placeholder="输入频道名、@用户名或 ID"
+        :placeholder="managedOnly ? '频道链接、主帖链接、@用户名或频道 ID' : '输入频道名、@用户名或 ID'"
         maxlength="2048"
-        @focus="focus = true"
-        @input="focus = true"
+        @focus="focus = !hasLink"
+        @input="focus = !($event.target as HTMLInputElement).value.includes('/')"
         @keydown.esc="focus = false"
       />
       <datalist :id="id + '-list'">
@@ -63,7 +64,7 @@ function load() {
         <span class="grow ellipsis">{{ c.title }}</span
         ><small>{{ c.id }}</small>
       </button>
-      <small v-if="!visible.length">未找到匹配频道，可直接填写链接或 ID。</small>
+      <small v-if="!visible.length">{{ managedOnly ? '列表里没有匹配的自管频道，也可以直接粘贴主帖链接。' : '未找到匹配频道，可直接填写链接或 ID。' }}</small>
       <small v-if="visible.length > 8 || partial">已显示部分频道，可输入名称查找。</small>
       <button type="button" class="link" @click="focus = false">收起</button>
     </div>

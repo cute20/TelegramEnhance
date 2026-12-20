@@ -67,7 +67,10 @@ impl Reader {
         };
         let result = match text(&input["action"]) {
             "channels" => r.channels().await,
-            "resolve" => r.resolve(source(&input)?).await,
+            "resolve" => {
+                r.resolve(source(&input)?, input["libraryPreview"] == true)
+                    .await
+            }
             "history" => r.history(&input).await,
             "post" => r.post(&input).await,
             "comments" => r.comments(&input).await,
@@ -263,6 +266,9 @@ impl Read<'_> {
         Ok(rows)
     }
     async fn channel(&self, c: &V) -> Result<V> {
+        self.channel_info(c, false).await
+    }
+    async fn channel_info(&self, c: &V, require_admin: bool) -> Result<V> {
         ensure!(
             ty(&c["type"]) == "chatTypeSupergroup" && c["type"]["is_channel"] == true,
             "请使用频道，不能选择群组或私聊"
@@ -281,6 +287,13 @@ impl Read<'_> {
             role,
             "chatMemberStatusCreator" | "chatMemberStatusAdministrator"
         );
+        if require_admin {
+            ensure!(
+                managed
+                    && !(role == "chatMemberStatusCreator" && g["status"]["is_member"] == false),
+                "请使用已加入并管理此频道的账号，或选择其他频道。"
+            );
+        }
         let public = g["usernames"]["active_usernames"]
             .as_array()
             .and_then(|a| a.first())
@@ -298,10 +311,57 @@ impl Read<'_> {
             json!({"id":cid.to_string(),"title":c["title"],"managed":managed,"username":public,"linked":g["has_linked_chat"]}),
         )
     }
-    async fn resolve(&self, source: &str) -> Result<V> {
+    async fn preview_invite(&self, source: &str) -> Result<V> {
+        // Checking a link never joins, sends a join request or starts a subscription.
+        let info = match self
+            .ask(json!({"@type":"checkChatInviteLink","invite_link":source}))
+            .await
+        {
+            Ok(info) => info,
+            Err(error) => {
+                if let Some(td) = error.downcast_ref::<TdError>() {
+                    if matches!(td.code, 400 | 404) && td.retry_after().is_none() {
+                        bail!("邀请链接无效或已过期，请更换链接，或直接选择你管理的频道。");
+                    }
+                    return Err(error);
+                }
+                bail!("无法核对邀请链接，请检查连接，或直接选择你管理的频道。");
+            }
+        };
+        ensure!(ty(&info) == "chatInviteLinkInfo", "无法确认邀请链接信息。");
+        ensure!(
+            ty(&info["type"]) == "inviteLinkChatTypeChannel",
+            "此邀请链接不属于频道，请选择你管理的频道。"
+        );
+        // A public or temporarily accessible chat can have a nonzero ID
+        // without the user being a member. Always confirm the current role.
+        ensure!(
+            num(&info["chat_id"]) != 0 && num(&info["accessible_for"]) == 0,
+            "当前账号尚未加入此频道。请切换到管理该频道的账号，应用不会自动加入。"
+        );
+        let chat = self.chat(id(&info["chat_id"])?).await?;
+        self.channel_info(&chat, true).await
+    }
+    async fn resolve(&self, source: &str, library_preview: bool) -> Result<V> {
         let chat = if source.contains('/') {
             let u = telegram_url(source)?;
             let name = u.path().trim_matches('/');
+            if library_preview
+                && let Some(hash) = name
+                    .strip_prefix('+')
+                    .or_else(|| name.strip_prefix("joinchat/"))
+            {
+                ensure!(
+                    u.query().is_none()
+                        && !hash.is_empty()
+                        && hash
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                        && !(name.starts_with('+') && hash.bytes().all(|b| b.is_ascii_digit())),
+                    "请填写完整的频道邀请链接。"
+                );
+                return self.preview_invite(source).await;
+            }
             ensure!(
                 u.query().is_none() && !name.contains('/'),
                 "这是主帖或特殊链接，请改用指定主帖"

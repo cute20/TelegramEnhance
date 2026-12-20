@@ -1,4 +1,4 @@
-"""Chrome checks for lost import replies, read-only media browsing and edited bot messages."""
+"""Offline Chrome checks for channel previews, import recovery, browsing and edited bot messages."""
 import os
 from pathlib import Path
 import sys
@@ -10,6 +10,18 @@ import browser as fixture
 
 default_handle = fixture.handle
 source = [fixture.post(i) for i in range(1, 6)]
+private = dict(fixture.channel, id="-1003141592653", title="测试频道")
+post_link = "https://t.me/c/3141592653/199"
+invite = "https://t.me/+OfflineSampleToken"
+expired = "https://t.me/+ExpiredOfflineToken"
+requests = []
+
+
+def private_post(n):
+    return dict(fixture.post(n), chatId=private["id"], channelTitle=private["title"],
+                main=[dict(fixture.media(n), chatId=private["id"])])
+
+
 library_files = [
     dict(fixture.media(1), name="主帖图片.jpg", kind="photo", local="none"),
     dict(fixture.media(2), name="主帖视频.mp4", local="saved", path=r"D:\Private\主帖视频.mp4"),
@@ -26,7 +38,21 @@ def handle(body):
     action = body["action"]
     if action == "post" and body["source"] == "https://t.me/unmanaged/21":
         return dict(fixture.post(21), managed=False)
+    if action == "post" and body["source"] == post_link:
+        return private_post(199)
+    if action == "resolve" and body["source"] in (invite, private["id"]):
+        assert body["libraryPreview"] is True
+        return private if body["source"] == private["id"] else fixture.channel
     if action == "history":
+        if body["chatId"] == private["id"]:
+            # Consecutive TDLib pages overlap. Only the final empty response confirms EOF.
+            ids, cursor = {
+                None: (range(210, 198, -1), "older"),
+                "older": (range(199, 189, -1), "oldest"),
+                "oldest": ([], None),
+            }[body.get("cursor")]
+            return dict(channel=private, items=[private_post(n) for n in ids], cursor=cursor, done=cursor is None)
+        assert body["chatId"] == fixture.channel["id"]
         return dict(channel=fixture.channel, items=source, cursor=None, done=True)
     if action == "library" and "checkImported" in body:
         ids = body["checkImported"]
@@ -58,6 +84,9 @@ def handle(body):
 def intercept(route):
     if route.request.url == fixture.ORIGIN + "/api":
         body = route.request.post_data_json
+        requests.append(body)
+        if body["action"] == "resolve" and body["source"] == expired:
+            return route.fulfill(status=400, json={"error": "邀请链接已失效，请选择其他频道。"})
         if body["action"] == "import" and not imports:
             imports.append([p["id"] for p in body["posts"]])
             fixture.library.extend(body["posts"][:2])
@@ -77,16 +106,89 @@ def verify(page):
     click = lambda name: button(name).click()
     dialog = page.get_by_role("dialog")
 
-    click("收录主帖")
-    page.get_by_label("搜索频道或粘贴链接").fill("https://t.me/unmanaged/21")
-    click("读取主帖")
-    expect(button("读取主帖")).not_to_be_visible()
+    click("预览频道或主帖")
+    field = dialog.get_by_label("搜索频道或粘贴链接")
+    click("选择频道")
+    choice = dialog.get_by_role("button", name=fixture.channel["title"])
+    expect(choice).to_be_visible()
+    field.fill(post_link)
+    expect(choice).not_to_be_visible()
+    expect(dialog).not_to_contain_text("未找到匹配频道")
+    click("预览整个频道")
+    select_all = dialog.get_by_label("选中当前已读取的 21 帖")
+    expect(dialog).to_contain_text("频道已读完 · 21 帖")
+    expect(select_all).to_be_enabled()
+    expect(select_all).not_to_be_checked()
+    expect(dialog.locator('input[type="checkbox"]:checked')).to_have_count(0)
+    assert [r["source"] for r in requests if r["action"] == "resolve"] == [private["id"]]
+    assert [r.get("cursor") for r in requests if r["action"] == "history"] == [None, "older", "oldest"]
+    assert not any(r["action"] == "post" for r in requests)
+    expect(dialog.get_by_text(private_post(210)["title"], exact=True)).to_be_visible()
+    dialog.get_by_role("button", name="下一页", exact=True).click()
+    expect(dialog.get_by_text(private_post(190)["title"], exact=True)).to_be_visible()
+    dialog.get_by_role("button", name="预览", exact=True).click()
+    expect(dialog.get_by_text(private_post(190)["text"], exact=True)).to_be_visible()
+    expect(dialog).to_contain_text(fixture.media(190)["name"])
+    expect(dialog.get_by_role("link", name="打开原帖")).to_have_attribute("href", "https://t.me/c/3141592653/190")
+    expect(dialog.locator('input[type="checkbox"]:checked')).to_have_count(0)
+    fixture.screen(page, "channel-preview")
+    page.keyboard.press("Escape")
+    expect(dialog).not_to_be_visible()
+    assert not any(r["action"] in {"import", "saveScan", "create", "saveRule"} for r in requests)
+
+    click("预览频道或主帖")
+    field.fill(post_link)
+    click("只看这条主帖")
+    expect(dialog.get_by_label("选中当前已读取的 1 帖")).to_be_checked()
+    expect(dialog.get_by_text(private_post(199)["title"], exact=True)).to_be_visible()
+    # Hold the first history response until the user asks to pause.
+    pending = []
+    def pause_first(route):
+        if route.request.post_data_json["action"] == "history" and not pending:
+            pending.append(route)
+            return
+        route.fallback()
+    page.route(fixture.ORIGIN + "/api", pause_first)
+    with page.expect_request(lambda r: r.url == fixture.ORIGIN + "/api" and r.post_data_json["action"] == "history"):
+        click("预览整个频道")
+    click("暂停读取")
+    intercept(pending[0])
+    expect(dialog).to_contain_text("频道尚未读完 · 12 帖")
+    page.unroute(fixture.ORIGIN + "/api", pause_first)
+    click("继续读取全部")
+    expect(dialog).to_contain_text("频道已读完 · 21 帖")
+    expect(select_all).to_be_enabled()
+    expect(dialog.locator('input[type="checkbox"]:checked')).to_have_count(0)
+    assert not imports and not fixture.library
+
+    field.fill("https://t.me/unmanaged/21")
+    click("只看这条主帖")
+    expect(dialog).to_contain_text("管理权限")
     expect(dialog).to_be_visible()
     for action in ("下载一次", "自动订阅"):
         expect(dialog.get_by_role("button", name=action)).to_have_count(0)
-    page.get_by_label("搜索频道或粘贴链接").fill("@example")
-    click("读取第一页")
-    page.get_by_label("选中当前已读取的 5 帖").check()
+    field.fill(expired)
+    expect(button("只看这条主帖")).not_to_be_visible()
+    before = len(requests)
+    click("预览整个频道")
+    expect(dialog).to_contain_text("邀请链接已失效")
+    assert not any(r["action"] in {"history", "import", "saveScan"} for r in requests[before:])
+
+    field.fill(invite)
+    click("预览整个频道")
+    dialog.get_by_label("选中当前已读取的 5 帖").check()
+    page.keyboard.press("Escape")
+    expect(dialog).not_to_be_visible()
+    assert len(fixture.scans) == 1
+    saved = next(iter(fixture.scans.values()))["snapshot"]["read"]
+    assert saved["source"] == fixture.channel["id"] and len(saved["selected"]) == 5
+    for link in (invite, expired):
+        uses = [r for r in requests if link in str(r)]
+        assert len(uses) == 1 and uses[0]["action"] == "resolve" and uses[0]["libraryPreview"] is True
+    page.reload()
+    click("下载任务")
+    click("回到选帖")
+    expect(dialog.get_by_label("选中当前已读取的 5 帖")).to_be_checked()
     click("收录所选 5 帖")
     expect(dialog).to_contain_text("已选待处理 2 帖 · 未确认 3 帖")
     expect(button("核对收录结果")).to_be_enabled()
@@ -182,6 +284,6 @@ if __name__ == "__main__":
         chrome = pw.chromium.launch(executable_path=str(fixture.CHROME) if fixture.CHROME.exists() else None)
         try:
             verify(chrome.new_page(locale="zh-CN", service_workers="block"))
-            print("Passed import reconciliation across reload, read-only media browsing and in-place bot edits.")
+            print("Passed channel and invite previews, import recovery, media browsing and in-place bot edits.")
         finally:
             chrome.close()

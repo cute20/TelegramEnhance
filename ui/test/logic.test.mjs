@@ -10,6 +10,7 @@ import {
   timeRange,
   postLink,
   isPostLink,
+  librarySource,
   taskProgress,
   unique,
   bytes,
@@ -52,6 +53,22 @@ test('post links preserve 64-bit TDLib message ids and limit sources to telegram
   assert.equal(isPostLink('https://t.me.example/a/1234'), false)
   assert.equal(isPostLink('https://t.me/name'), false)
   assert.equal(postLink({ chatId: '1', messageId: 'bad' }), '')
+})
+test('a post can preview its whole channel without changing the single download source', () => {
+  const post = 'https://t.me/c/3141592653/199'
+  assert.deepEqual(librarySource(post + '?single'), { channel: '-1003141592653', post })
+  assert.deepEqual(librarySource('t.me/c/1234'), { channel: '-1000000001234' })
+  assert.deepEqual(librarySource('https://telegram.me/SampleName/7'), {
+    channel: '@SampleName', post: 'https://t.me/SampleName/7',
+  })
+  assert.deepEqual(librarySource('https://t.me/SampleName'), { channel: '@SampleName' })
+  assert.deepEqual(librarySource('-1003141592653'), { channel: '-1003141592653' })
+  assert.equal(librarySource('https://t.me/+demo_token').invite, true)
+  assert.equal(librarySource('https://t.me/joinchat/example_123').invite, true)
+  for (const link of ['https://t.me.example/c/1234/1', 'https://t.me@elsewhere/c/1234/1', 'https://t.me/c/12/abc']) {
+    assert.deepEqual(librarySource(link), { channel: link })
+  }
+  assert.equal(isPostLink(post), true)
 })
 test('inclusive Beijing days and all keywords', () => {
   const post = { text: 'Trip #Video 新照片', date: Date.parse('2025-04-05T16:00Z') / 1000 }

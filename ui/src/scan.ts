@@ -15,18 +15,22 @@ export interface HistoryRead {
 export function freshHistory(source = ''): HistoryRead {
   return { source, cursor: null, done: false, posts: [], selected: [] }
 }
-export async function historyStep(h: HistoryRead, api: Api) {
+export async function historyStep(h: HistoryRead, api: Api, known?: Set<string>) {
   const channel = h.channel || (await api<Channel>('resolve', { source: h.source.trim() }))
   const page = await api<HistoryPage>('history', { chatId: channel.id, cursor: h.cursor })
   if (page.channel.id !== channel.id || page.items.some((p) => p.chatId !== channel.id))
     throw new Error('频道身份已改变，已保留原来的选帖进度。')
   if (!page.done && (!page.cursor || page.cursor === h.cursor))
     throw new Error('这页尚未读全，已保留上次位置。')
-  const posts = new Map(h.posts.map((p) => [p.id, p]))
+  const ids = known ?? new Set(h.posts.map((p) => p.id))
   // Overlapping pages can repeat the last post of an album. Replacing an
   // already selected post here would change the files behind its checkboxes.
-  for (const post of page.items) if (!posts.has(post.id)) posts.set(post.id, post)
-  h.posts = Array.from(posts.values())
+  const added = page.items.filter((post) => {
+    if (ids.has(post.id)) return false
+    ids.add(post.id)
+    return true
+  })
+  h.posts.push(...added)
   h.cursor = page.cursor
   h.done = page.done
   h.channel = page.channel

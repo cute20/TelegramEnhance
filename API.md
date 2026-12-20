@@ -2,6 +2,7 @@
 
 ## Changes in 2.2
 
+- `resolve {source,libraryPreview:true}` also accepts Telegram channel invitations. The client checks membership and management rights without joining. Use only the resolved channel ID in history requests and saved channel scans. Post links can be previewed with `post` or converted to the parent channel for `resolve`. A channel preview alone never imports posts.
 - The resource library sends `browseOnly:true` on `library`, `libraryPost` and `syncPost`. These reads skip download queues and local file checks, omit `saved`, `local`, `taskId` and `path`, and ignore the legacy `missing` filter.
 - `status.platform` identifies the host (`windows` or `linux`). The `SYSTEM` proxy mode reads Windows user settings or Linux proxy environment variables on the host.
 - For `create` or `saveRule`, send `trackResult:true` with the operation ID. Success includes `deliveryId`. Call `acknowledge {operationId}` after observing the result. If delivery fails, use `lookup {operationId,trackResult:true}` or check `status.pendingWrite` on reopening. Acknowledgment returns `{id,rule}` when the original item is present. An outstanding operation prevents another tracked submission for that account.

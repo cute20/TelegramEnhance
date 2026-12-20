@@ -1,15 +1,19 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { stamp } from './logic'
+import { bytes, postLink, stamp } from './logic'
 import type { Post } from './models'
 import { checkedKeys } from './scan'
 import Pager from './Pager.vue'
+import Thumb from './Thumb.vue'
 
-const props = defineProps<{ posts: Post[]; done: boolean; blocked?: string[]; disabled?: boolean }>()
+const props = defineProps<{ posts: Post[]; done: boolean; blocked?: string[]; disabled?: boolean; preview?: boolean }>()
 const selected = defineModel<string[]>({ required: true })
+const expanded = ref('')
+const start = ref<HTMLElement>()
 const offset = ref(0),
   limit = 20
-const ids = computed(() => props.posts.filter((p) => !props.blocked?.includes(p.id)).map((p) => p.id))
+const excluded = computed(() => new Set(props.blocked))
+const ids = computed(() => props.posts.filter((p) => !excluded.value.has(p.id)).map((p) => p.id))
 const chosen = computed(() => new Set(selected.value))
 const all = computed(() => ids.value.length > 0 && ids.value.every((k) => chosen.value.has(k)))
 watch(
@@ -20,7 +24,7 @@ watch(
 )
 </script>
 <template>
-  <div>
+  <div ref="start" :class="{ previewList: preview }">
     <div class="spread">
       <label class="choice"
         ><input
@@ -30,25 +34,56 @@ watch(
           @change="selected = checkedKeys(selected, ids, !all)"
         />选中当前已读取的 {{ ids.length }} 帖</label
       >
-      <small>已选 {{ selected.length }} 帖 · {{ done ? '已读到末尾' : '还有内容未读' }}</small>
+      <small>已选 {{ selected.length }} 帖<template v-if="!preview"> · {{ done ? '已读到末尾' : '还有内容未读' }}</template></small>
     </div>
     <p v-if="!posts.length">当前范围没有匹配的主帖。</p>
-    <label class="choice line" v-for="p in posts.slice(offset, offset + limit)" :key="p.id">
-      <input
-        type="checkbox"
-        v-model="selected"
-        :value="p.id"
-        :disabled="disabled || blocked?.includes(p.id)"
-      />
-      <span class="grow break"
-        ><strong>{{ p.title }}</strong>
-        <small class="block"
-          >{{ p.date ? stamp(p.date) : '发布时间未知' }} · 主帖附件 {{ p.main.length }} 项
-          {{ p.warning }}</small
-        >
-      </span>
-      <small v-if="blocked?.includes(p.id)">已收录</small>
-    </label>
-    <Pager :offset="offset" :limit="limit" :total="posts.length" @select="offset = $event" />
+    <div class="line" v-for="p in posts.slice(offset, offset + limit)" :key="p.id">
+      <div class="row">
+        <label class="choice grow">
+          <input
+            type="checkbox"
+            v-model="selected"
+            :value="p.id"
+            :disabled="disabled || excluded.has(p.id)"
+          />
+          <span class="grow break">
+            <strong>{{ p.title }}</strong>
+            <small class="block">{{ p.date ? stamp(p.date) : '发布时间未知' }} · 主帖附件 {{ p.main.length }} 项 {{ p.warning }}</small>
+          </span>
+          <small v-if="excluded.has(p.id)">已收录</small>
+        </label>
+        <button v-if="preview" type="button" class="link" :aria-expanded="expanded === p.id"
+          @click="expanded = expanded === p.id ? '' : p.id">{{ expanded === p.id ? '收起' : '预览' }}</button>
+      </div>
+      <div v-if="preview && expanded === p.id" class="postPreview stack">
+        <p v-if="p.text" class="multiline">{{ p.text }}</p>
+        <div v-for="file in p.main" class="row" :key="file.id">
+          <Thumb :media="file" />
+          <span class="grow break">{{ file.name }}<small class="block">{{ bytes(file.size) }}</small></span>
+        </div>
+        <a v-if="postLink(p)" :href="postLink(p)" target="_blank" rel="noreferrer">打开原帖</a>
+      </div>
+    </div>
+    <Pager :offset="offset" :limit="limit" :total="posts.length" @select="
+      offset = $event;
+      expanded = '';
+      if (preview) start?.scrollIntoView({ block: 'start' })
+    " />
   </div>
 </template>
+
+<style scoped>
+.previewList {
+  scroll-margin-top: 8px;
+}
+.previewList > .spread {
+  flex-wrap: wrap;
+}
+.postPreview {
+  margin-top: 10px;
+  padding: 14px;
+  background: var(--soft);
+  border-radius: var(--rad);
+  gap: 10px;
+}
+</style>

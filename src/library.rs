@@ -743,7 +743,10 @@ fn safe_scan(v: &V) -> bool {
                 | "auth" => false,
                 "kind" | "zone" => x != "bot",
                 "source" => x.as_str().is_some_and(|s| {
-                    !s.contains('#')
+                    let lower = s.trim().to_ascii_lowercase();
+                    !lower.contains("/+")
+                        && !lower.contains("/joinchat/")
+                        && !s.contains('#')
                         && (!s.contains('?')
                             || url::Url::parse(s).is_ok_and(|u| {
                                 u.query_pairs().all(|(name, _)| {
@@ -1275,6 +1278,13 @@ mod tests {
             assert_eq!(save_scan(tx, &v)?["paused"], false);
             v["snapshot"]["read"]["source"] = json!("https://t.me/reader_bot?start=fake");
             assert!(save_scan(tx, &v).is_err());
+            for invite in [
+                "https://t.me/+demo_token",
+                "https://t.me/joinchat/demo_token",
+            ] {
+                v["snapshot"]["read"]["source"] = json!(invite);
+                assert!(save_scan(tx, &v).is_err());
+            }
             v["snapshot"]["read"]["source"] = json!("-1");
             v["snapshot"]["read"]["entry"] = json!("bot-entry");
             assert!(save_scan(tx, &v).is_err());

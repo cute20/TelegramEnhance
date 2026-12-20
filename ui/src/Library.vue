@@ -159,7 +159,7 @@ function act(op: 'forget' | 'seen', id: string) {
     <header>
       <h1>资源库</h1>
       <button v-if="data?.total || clearable" class="primary" @click="importing = true">
-        <Icon name="plus" />收录主帖
+        <Icon name="search" />预览频道或主帖
       </button>
     </header>
     <div class="toolbar" v-if="data?.total || clearable">
@@ -206,9 +206,9 @@ function act(op: 'forget' | 'seen', id: string) {
         <span class="hero"><Icon name="library" /></span>
         <div>
           <h2>暂无收录的主帖</h2>
-          <p>从你管理的频道收录主帖，在这里查看正文、附件和评论区媒体。</p>
+          <p>选择你管理的频道，或粘贴一条主帖链接，即可预览整个频道。</p>
         </div>
-        <button class="primary collect" @click="importing = true"><Icon name="plus" />收录主帖</button>
+        <button class="primary collect" @click="importing = true"><Icon name="search" />预览频道或主帖</button>
       </template>
       <template v-else-if="data"
         ><h3>当前条件没有匹配结果</h3>

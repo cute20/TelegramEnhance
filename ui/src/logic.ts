@@ -123,6 +123,30 @@ export function unique<T extends Pick<Media, 'id'>>(files: T[]) {
 }
 export const isPostLink = (v: string) =>
   /^https:\/\/t\.me\/(?:c\/)?[a-z0-9_]+\/\d+(?:[?#].*)?$/i.test(v.trim())
+
+// A post link identifies both a channel and one post. Keep that choice
+// local to the library so a download never silently expands to a channel.
+export function librarySource(input: string): { channel: string; post?: string; invite?: boolean } {
+  const source = input.trim().replace(/^(?:www\.)?(t\.me|telegram\.me)\//i, 'https://$1/')
+  const match = /^https:\/\/(?:t\.me|telegram\.me)\/([^?#]+)(?:[?#].*)?$/i.exec(source)
+  if (!match) return { channel: source }
+  const path = match[1].replace(/\/$/, '')
+  if (/^(?:\+|joinchat\/)[a-z0-9_-]+$/i.test(path))
+    return { channel: 'https://t.me/' + path, invite: true }
+  const privateLink = /^c\/([1-9]\d{0,11})(?:\/([1-9]\d*))?$/i.exec(path)
+  if (privateLink) {
+    const [, chat, message] = privateLink
+    const channel = String(-1000000000000n - BigInt(chat))
+    return message ? { channel, post: 'https://t.me/c/' + chat + '/' + message } : { channel }
+  }
+  const publicLink = /^(?:s\/)?([a-z0-9_]{3,64})(?:\/([1-9]\d*))?$/i.exec(path)
+  if (publicLink && !/^(joinchat|addlist|share|proxy|iv|addstickers|addemoji)$/i.test(publicLink[1])) {
+    const [, name, message] = publicLink
+    const channel = '@' + name
+    return message ? { channel, post: 'https://t.me/' + name + '/' + message } : { channel }
+  }
+  return { channel: source }
+}
 export function postLink(post: Pick<Post, 'chatId' | 'messageId'>) {
   if (!/^-100\d+$/.test(post.chatId) || !/^\d+$/.test(post.messageId)) return ''
   return 'https://t.me/c/' + post.chatId.slice(4) + '/' + (BigInt(post.messageId) >> 20n)

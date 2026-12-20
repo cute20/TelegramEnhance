@@ -72,6 +72,12 @@ impl Wire for Replies {
         assert_eq!(op, ty(&req));
         self.sent.lock().unwrap().push(req);
         Box::pin(async move {
+            if ty(&reply) == "error" {
+                bail!(TdError {
+                    code: num(&reply["code"]) as i32,
+                    message: text(&reply["message"]).to_owned(),
+                })
+            }
             if reply == "timeout" {
                 bail!("请求超时")
             }
@@ -312,6 +318,101 @@ async fn links_are_never_broadened_to_a_channel() {
                 .await
                 .is_err()
         )
+    }
+}
+
+#[tokio::test]
+async fn library_invites_only_resolve_a_managed_channel() {
+    for (source, role) in [
+        (
+            "https://t.me/+Example_Ab-12",
+            "chatMemberStatusAdministrator",
+        ),
+        (
+            "https://telegram.me/joinchat/Example_Xy",
+            "chatMemberStatusCreator",
+        ),
+    ] {
+        let (wire, r) = fixture();
+        wire.push(
+            "checkChatInviteLink",
+            json!({
+                "@type":"chatInviteLinkInfo","chat_id":-101,"accessible_for":0,
+                "type":{"@type":"inviteLinkChatTypeChannel"}
+            }),
+        );
+        wire.channel(role);
+        let channel = r
+            .call(
+                0,
+                json!({"action":"resolve","source":source,"libraryPreview":true}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(channel["id"], "-101");
+        assert_eq!(channel["managed"], true);
+        assert!(!channel.to_string().contains("Example_"));
+        let sent = wire.sent.lock().unwrap();
+        assert_eq!(sent.len(), 3);
+        assert_eq!(sent[0]["invite_link"], source);
+        assert_eq!(sent[1]["chat_id"], -101);
+    }
+}
+
+#[tokio::test]
+async fn invite_preview_rejects_temporary_access_non_channels_and_non_admins() {
+    let input =
+        json!({"action":"resolve","source":"https://t.me/+Example_Ab-12","libraryPreview":true});
+    for (kind, chat, seconds, hint) in [
+        ("inviteLinkChatTypeChannel", 0, 0, "尚未加入"),
+        ("inviteLinkChatTypeChannel", -101, 30, "尚未加入"),
+        ("inviteLinkChatTypeSupergroup", -101, 0, "不属于频道"),
+        ("inviteLinkChatTypeChannel", -101, 0, "管理此频道"),
+    ] {
+        let (wire, r) = fixture();
+        wire.push(
+            "checkChatInviteLink",
+            json!({
+                "@type":"chatInviteLinkInfo","chat_id":chat,"accessible_for":seconds,
+                "type":{"@type":kind}
+            }),
+        );
+        if hint == "管理此频道" {
+            wire.channel("chatMemberStatusMember");
+        }
+        let err = r.call(0, input.clone()).await.unwrap_err().to_string();
+        assert!(err.contains(hint));
+        assert!(!err.contains("Example_"));
+    }
+}
+
+#[tokio::test]
+async fn invite_preview_rejects_special_urls_and_never_echoes_invalid_links() {
+    let (wire, r) = fixture();
+    let preview = |source: &str| json!({"action":"resolve","source":source,"libraryPreview":true});
+    for source in [
+        "https://t.me/+",
+        "https://t.me/+123456789",
+        "https://t.me/joinchat/Example/other",
+        "https://t.me/+Example?start=hidden",
+        "https://example.com/+Example",
+        "https://t.me/+Example#hidden",
+    ] {
+        assert!(r.call(0, preview(source)).await.is_err());
+    }
+    assert!(wire.sent.lock().unwrap().is_empty());
+    let source = "https://t.me/+Example_Ab-12";
+    for (code, message, hint) in [
+        (400, "INVITE_HASH_EXPIRED", "过期"),
+        (429, "FLOOD_WAIT_9", "FLOOD_WAIT_9"),
+    ] {
+        wire.push(
+            "checkChatInviteLink",
+            json!({"@type":"error","code":code,"message":format!("{message} {source}")}),
+        );
+        let err = r.call(0, preview(source)).await.unwrap_err().to_string();
+        assert!(err.contains(hint));
+        assert!(!err.contains("Example_"));
     }
 }
 
