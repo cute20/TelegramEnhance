@@ -109,6 +109,7 @@ export interface BotPage {
   warning?: string
 }
 export interface LibraryPost extends Post {
+  sourceStatus: 'available' | 'unavailable' | 'deleted'
   tags?: string[]
   unseen: number
   files: number

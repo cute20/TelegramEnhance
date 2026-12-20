@@ -10,13 +10,15 @@ pub use config::{protect, unprotect};
 use native::{Client, Native};
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, BTreeSet, HashMap},
     fmt,
     path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use tokio::time::{sleep, timeout};
+
+pub type Deletions = BTreeMap<String, BTreeSet<String>>;
 
 pub struct TdError {
     pub code: i32,
@@ -141,17 +143,16 @@ impl Telegram {
         let state = self.state.lock().unwrap();
         let config = &state.config;
         let generation = state.client.as_ref().map_or(0, |c| c.id as u64);
-        let mut auth = state
-            .client
-            .as_ref()
-            .map(|c| c.state.lock().unwrap().clone())
-            .unwrap_or_default();
-        if state.client.is_none() {
-            auth.stage = "DISCONNECTED"
-        }
-        if auth.stage == "READY" && !auth.ready() {
-            auth.stage = "STARTING"
-        }
+        let current = state.client.as_ref().map(|c| c.state.lock().unwrap());
+        let fallback = state::AuthState::default();
+        let auth = current.as_deref().unwrap_or(&fallback);
+        let stage = if state.client.is_none() {
+            "DISCONNECTED"
+        } else if auth.stage == "READY" && !auth.ready() {
+            "STARTING"
+        } else {
+            auth.stage
+        };
         let resend = auth.resend_at.map(|time| {
             time.saturating_duration_since(Instant::now())
                 .as_secs_f64()
@@ -168,10 +169,10 @@ impl Telegram {
             "nativeLoaded":self.native.is_some(),"nativeVersion":self.native.as_ref().map_or("",|n|n.version.as_str()),
             "accountId":if auth.ready(){auth.account.clone()}else{None},"generation":generation,
             "authorized":auth.ready(),"online":auth.connection=="READY" && auth.ready(),
-            "stage":auth.stage,"displayName":auth.name,"connectionState":auth.connection,
+            "stage":stage,"displayName":auth.name,"connectionState":auth.connection,
             "apiId":(config.api_id>0).then_some(config.api_id),"hasApiHash":!config.api_hash.is_empty(),
             "proxy":config.proxy.view(),
-            "effectiveProxy":state.effective.as_ref().filter(|_|auth.stage!="DISCONNECTED").map(Proxy::label),
+            "effectiveProxy":state.effective.as_ref().filter(|_|stage!="DISCONNECTED").map(Proxy::label),
             "error":error,"hint":auth.hint,"canResend":resend==Some(0),"resendIn":resend
         })
     }
@@ -193,6 +194,29 @@ impl Telegram {
             status.account.clone().context("尚未确认当前账号。")?,
             c.id as u64,
         ))
+    }
+
+    pub fn take_deletions(&self, expected: &(String, u64)) -> Deletions {
+        let pending = {
+            let state = self.state.lock().unwrap();
+            let Some(client) = &state.client else {
+                return Deletions::new();
+            };
+            client
+                .state
+                .lock()
+                .unwrap()
+                .take_deletions(client.id as u64, expected)
+        };
+        // Group messages after releasing the receiver's lock.
+        let mut chats = Deletions::new();
+        for (chat, message) in pending {
+            chats
+                .entry(chat.to_string())
+                .or_default()
+                .insert(message.to_string());
+        }
+        chats
     }
 
     fn current(&self, generation: u64) -> Result<Arc<Client>> {

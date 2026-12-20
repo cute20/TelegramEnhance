@@ -1,8 +1,13 @@
 use anyhow::{Result, bail, ensure};
 use serde_json::{Value, json};
-use std::time::{Duration, Instant};
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
 
-#[derive(Clone)]
+// One queue per TDLib client, bounded by message count even for large batches.
+const MAX_DELETIONS: usize = 65_536;
+
 pub(super) struct AuthState {
     pub stage: &'static str,
     pub account: Option<String>,
@@ -13,6 +18,7 @@ pub(super) struct AuthState {
     pub closed: bool,
     pub resend_at: Option<Instant>,
     pub initialized: bool,
+    deletions: VecDeque<(i64, i64)>,
 }
 
 impl Default for AuthState {
@@ -27,6 +33,7 @@ impl Default for AuthState {
             closed: false,
             resend_at: None,
             initialized: false,
+            deletions: VecDeque::new(),
         }
     }
 }
@@ -34,6 +41,40 @@ impl Default for AuthState {
 impl AuthState {
     pub fn ready(&self) -> bool {
         self.initialized && self.stage == "READY" && self.account.is_some() && !self.closed
+    }
+
+    pub fn deleted_messages(&mut self, event: &Value) {
+        // Catch up during startup, before getMe or initialization has finished.
+        if !matches!(self.stage, "STARTING" | "READY")
+            || event["is_permanent"] != true
+            || event["from_cache"] != false
+        {
+            return;
+        }
+        let Some(chat) = event["chat_id"].as_i64().filter(|&id| id != 0) else {
+            return;
+        };
+        let Some(ids) = event["message_ids"].as_array() else {
+            return;
+        };
+        for id in ids.iter().filter_map(Value::as_i64).filter(|&id| id > 0) {
+            if self.deletions.len() == MAX_DELETIONS {
+                self.deletions.pop_front();
+            }
+            self.deletions.push_back((chat, id));
+        }
+    }
+
+    pub fn take_deletions(
+        &mut self,
+        generation: u64,
+        expected: &(String, u64),
+    ) -> VecDeque<(i64, i64)> {
+        if self.ready() && self.account.as_ref() == Some(&expected.0) && generation == expected.1 {
+            std::mem::take(&mut self.deletions)
+        } else {
+            VecDeque::new()
+        }
     }
 
     pub fn update(&mut self, auth: &Value) {
@@ -97,6 +138,9 @@ impl AuthState {
             }
         };
         if self.stage != "READY" {
+            if self.stage != "STARTING" || self.account.is_some() {
+                self.deletions.clear();
+            }
             self.name = None;
             self.account = None;
         }
@@ -107,7 +151,11 @@ impl AuthState {
             return;
         }
         if let Some(id) = user["id"].as_i64().filter(|id| *id > 0) {
-            self.account = Some(id.to_string());
+            let account = id.to_string();
+            if self.account.as_ref().is_some_and(|old| *old != account) {
+                self.deletions.clear();
+            }
+            self.account = Some(account);
             let name = format!(
                 "{} {}",
                 user["first_name"].as_str().unwrap_or(""),
@@ -200,6 +248,63 @@ impl AuthState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn deleted() -> Value {
+        json!({"@type":"updateDeleteMessages","chat_id":-1000000000001i64,
+               "message_ids":[1048576,2097152],"is_permanent":true,"from_cache":false})
+    }
+
+    #[test]
+    fn only_permanent_non_cache_deletions_are_buffered() {
+        let mut state = AuthState::default();
+        for (key, value) in [
+            ("is_permanent", json!(false)),
+            ("is_permanent", json!("true")),
+            ("from_cache", json!(true)),
+            ("from_cache", json!(null)),
+            ("chat_id", json!(0)),
+            ("message_ids", json!([0, null, -1, "1"])),
+        ] {
+            let mut event = deleted();
+            event[key] = value;
+            state.deleted_messages(&event);
+        }
+        let mut incomplete = deleted();
+        incomplete.as_object_mut().unwrap().remove("from_cache");
+        state.deleted_messages(&incomplete);
+        assert!(state.deletions.is_empty());
+        let mut many = deleted();
+        many["message_ids"] = json!((1..=MAX_DELETIONS + 1).collect::<Vec<_>>());
+        state.deleted_messages(&many);
+        assert_eq!(state.deletions.len(), MAX_DELETIONS);
+        assert_eq!(state.deletions[0].1, 2);
+    }
+
+    #[test]
+    fn startup_deletions_can_only_be_drained_once_by_the_ready_generation() {
+        let mut state = AuthState::default();
+        let session = ("42".to_owned(), 7);
+        state.deleted_messages(&deleted());
+        state.update(&json!({"@type":"authorizationStateReady"}));
+        assert!(state.take_deletions(7, &session).is_empty());
+        state.set_user(&json!({"id":42}));
+        assert!(state.take_deletions(7, &session).is_empty());
+        state.initialized = true;
+        assert!(state.take_deletions(8, &session).is_empty());
+        assert!(state.take_deletions(7, &("9".into(), 7)).is_empty());
+        assert_eq!(
+            state.take_deletions(7, &session),
+            [(-1000000000001, 1048576), (-1000000000001, 2097152)]
+        );
+        assert!(state.take_deletions(7, &session).is_empty());
+        state.deleted_messages(&deleted());
+        state.set_user(&json!({"id":9}));
+        assert!(state.take_deletions(7, &("9".into(), 7)).is_empty());
+        state.deleted_messages(&deleted());
+        state.update(&json!({"@type":"authorizationStateLoggingOut"}));
+        state.deleted_messages(&deleted());
+        assert!(state.deletions.is_empty());
+    }
 
     #[test]
     fn delivery_redacted_and_resend_gate_is_authoritative() {

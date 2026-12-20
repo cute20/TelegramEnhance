@@ -58,10 +58,31 @@ def handle(body):
         ids = body["checkImported"]
         checks.append(ids)
         return dict(imported=[p["id"] for p in fixture.library if p["id"] in ids])
+    if action == "library":
+        result = default_handle(body)
+        posts = result["items"]
+        deleted = sum(p.get("sourceStatus") == "deleted" for p in posts)
+        if any(p["chatId"] == private["id"] for p in posts):
+            result["channels"].append(private)
+        visible = [p for p in posts if not body.get("chatId") or p["chatId"] == body["chatId"]]
+        return dict(result, items=visible, total=len(visible), deletedCount=deleted,
+                    deletedToken="both-channels" if deleted else "")
+    if action == "forgetDeleted":
+        assert body == dict(action="forgetDeleted", accountId="sample", generation=3,
+                            deletedToken="both-channels")
+        before = len(fixture.library)
+        fixture.library[:] = [p for p in fixture.library if p["sourceStatus"] != "deleted"]
+        return dict(removed=before - len(fixture.library))
     if action == "import":
         imports.append([p["id"] for p in body["posts"]])
-    if action == "libraryPost":
+    if action in ("libraryPost", "syncPost"):
         assert body["browseOnly"] is True
+        if body["id"] != "1":
+            post = next(p for p in fixture.library if p["id"] == body["id"])
+            if action == "syncPost":
+                assert body["id"] == "2" and body["reset"] is True
+                post.update(sourceStatus="available", done=True)
+            return dict(post, cursor=None, media=post["main"])
         return dict(fixture.post(1), done=True, cursor=None, files=len(library_files), media=library_files)
     if action == "create":
         created.append([m["uniqueId"] for m in body["media"]])
@@ -85,6 +106,11 @@ def intercept(route):
     if route.request.url == fixture.ORIGIN + "/api":
         body = route.request.post_data_json
         requests.append(body)
+        if body["action"] == "syncPost" and body["id"] == "2":
+            post = next(p for p in fixture.library if p["id"] == "2")
+            if post["sourceStatus"] == "available":
+                post["sourceStatus"] = "unavailable"
+                return route.fulfill(status=400, json={"error": "暂时无法读取主帖。"})
         if body["action"] == "resolve" and body["source"] == expired:
             return route.fulfill(status=400, json={"error": "邀请链接已失效，请选择其他频道。"})
         if body["action"] == "import" and not imports:
@@ -95,6 +121,62 @@ def intercept(route):
             checks.append(body["checkImported"])
             return route.abort()
     return fixture.intercept(route)
+
+
+def verify_deleted_posts(page):
+    fixture.library[:] = [
+        dict(fixture.post(1), sourceStatus="available"),
+        dict(fixture.post(2), sourceStatus="available"),
+        dict(fixture.post(3), sourceStatus="deleted"),
+        dict(private_post(4), sourceStatus="deleted"),
+    ]
+    page.reload()
+    dialog = page.get_by_role("dialog")
+    card = lambda n: page.get_by_role("article").filter(has_text=fixture.post(n)["title"])
+    open_post = lambda n: card(n).get_by_role("button", name="查看详情").click()
+    remove = page.get_by_role("button", name="一键移除已删除主帖")
+    removals = lambda: [r for r in requests if r["action"] in ("forget", "forgetDeleted")]
+    expect(page.get_by_text("原帖已删除", exact=True)).to_have_count(2)
+    open_post(3)
+    expect(dialog.get_by_text("原帖已删除", exact=True)).to_be_visible()
+    expect(dialog).to_contain_text(fixture.media(3)["name"])
+    expect(dialog.get_by_role("link", name="打开原帖")).to_have_count(0)
+    for label in ("读取评论", "检查更新", "重新检查"):
+        expect(dialog.get_by_role("button", name=label)).to_have_count(0)
+    fixture.assert_browse_only(dialog)
+    page.keyboard.press("Escape")
+
+    # A failed read must refresh the saved status without widening the removal set.
+    open_post(2)
+    dialog.get_by_role("button", name="读取评论").click()
+    expect(dialog.get_by_text("暂时不可访问", exact=True)).to_be_visible()
+    expect(dialog.get_by_role("button", name="重新检查")).to_be_enabled()
+    page.keyboard.press("Escape")
+    expect(card(2)).to_contain_text("暂时不可访问")
+    fixture.screen(page, "library-deleted")
+    page.get_by_label("按频道筛选").select_option(fixture.channel["id"])
+    expect(card(4)).to_have_count(0)
+    expect(remove).to_contain_text("（2）")
+    remove.click()
+    expect(dialog).to_contain_text("全部频道")
+    expect(dialog).to_contain_text("本地文件")
+    dialog.get_by_role("button", name="取消").click()
+    expect(dialog).not_to_be_visible()
+    assert not removals()
+    remove.click()
+    dialog.get_by_role("button", name="确认移除").click()
+    expect(page.locator("#notice")).to_contain_text("已移除 2 条主帖记录")
+    expect(remove).to_have_count(0)
+    expect(page.get_by_role("article")).to_have_count(2)
+    expect(card(1)).to_be_visible()
+    expect(card(2)).to_contain_text("暂时不可访问")
+    assert len(removals()) == 1
+    assert [p["id"] for p in fixture.library] == ["1", "2"]
+    open_post(2)
+    dialog.get_by_role("button", name="重新检查").click()
+    expect(dialog.get_by_role("button", name="检查更新")).to_be_enabled()
+    page.keyboard.press("Escape")
+    expect(card(2)).not_to_contain_text("暂时不可访问")
 
 
 def verify(page):
@@ -240,6 +322,7 @@ def verify(page):
     expect(dialog.get_by_text("评论图片.jpg")).to_be_visible()
     assert not created and not fixture.tasks and not fixture.rules
     page.keyboard.press("Escape")
+    verify_deleted_posts(page)
 
     click("新建下载")
     click("机器人")
@@ -284,6 +367,6 @@ if __name__ == "__main__":
         chrome = pw.chromium.launch(executable_path=str(fixture.CHROME) if fixture.CHROME.exists() else None)
         try:
             verify(chrome.new_page(locale="zh-CN", service_workers="block"))
-            print("Passed channel and invite previews, import recovery, media browsing and in-place bot edits.")
+            print("Passed channel and invite previews, import recovery, media browsing, deleted posts and bot edits.")
         finally:
             chrome.close()

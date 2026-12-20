@@ -1,7 +1,7 @@
 use crate::{
     reader::Reader,
     store::{Store, Tx},
-    telegram::Telegram,
+    telegram::{Deletions, Telegram},
 };
 use anyhow::{Result, bail, ensure};
 use async_trait::async_trait;
@@ -22,6 +22,9 @@ use tokio::sync::Notify;
 pub trait Remote: Send + Sync {
     fn status(&self) -> Value;
     fn session(&self) -> Result<(String, u64)>;
+    fn take_deletions(&self, _expected: &Session) -> Deletions {
+        Deletions::new()
+    }
     async fn auth(&self, input: Value) -> Result<Value>;
     async fn read(&self, g: u64, req: Value) -> Result<Value>;
     async fn chunk(&self, g: u64, f: i32, offset: i64, count: i32) -> Result<Vec<u8>>;
@@ -39,6 +42,9 @@ impl Remote for Live {
     }
     fn session(&self) -> Result<(String, u64)> {
         self.tg.session()
+    }
+    fn take_deletions(&self, expected: &Session) -> Deletions {
+        self.tg.take_deletions(expected)
     }
     async fn auth(&self, input: Value) -> Result<Value> {
         self.tg.command(input).await
@@ -162,6 +168,7 @@ pub struct App {
     delivery: tokio::sync::Mutex<()>,
     checking: Arc<Mutex<Option<(Session, usize)>>>,
     pub reviews: Mutex<std::collections::HashSet<String>>,
+    pub(crate) deletions: Mutex<crate::library::PendingDeletions>,
     pub fault: Mutex<Option<String>>,
 }
 impl App {
@@ -178,10 +185,14 @@ impl App {
             delivery: tokio::sync::Mutex::new(()),
             checking: Arc::default(),
             reviews: Mutex::default(),
+            deletions: Mutex::default(),
             fault: Mutex::default(),
         }))
     }
     pub fn stop(&self) {
+        if !self.closed() {
+            self.flush_deletions();
+        }
         self.stopping.store(true, Ordering::Release);
         self.wake.notify_waiters()
     }
@@ -308,6 +319,9 @@ impl App {
                 return Ok(v);
             }
             "config" | "auth" | "connect" | "resend" | "testProxy" | "logout" | "disconnect" => {
+                if matches!(a, "logout" | "disconnect") {
+                    self.flush_deletions();
+                }
                 return self.remote.auth(input).await;
             }
             "diagnostics" => {
@@ -404,8 +418,8 @@ impl App {
             "rules" | "saveRule" | "ruleAction" | "reviews" => self.rule_api(&s, &input).await?,
             "create" | "lookup" | "tasks" | "task" | "taskAction" | "pauseScope" | "pauseAll"
             | "restoreAll" => self.task_api(&s, &input).await?,
-            "library" | "import" | "libraryPost" | "syncPost" | "forget" | "seen" | "locate"
-            | "verify" | "scans" | "saveScan" | "forgetScan" => {
+            "library" | "import" | "libraryPost" | "syncPost" | "forget" | "forgetDeleted"
+            | "seen" | "locate" | "verify" | "scans" | "saveScan" | "forgetScan" => {
                 self.library_api(&s, &input).await?
             }
             _ => bail!("未知操作"),

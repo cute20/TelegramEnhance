@@ -788,6 +788,7 @@ impl App {
     }
     pub async fn monitor(self: Arc<Self>) {
         while !self.closed() {
+            self.flush_deletions();
             if let Ok(s) = self.remote.session() {
                 let next = self.db.read(&s.0, |tx| {
                     Ok(tx

@@ -4,13 +4,14 @@ use crate::{
     app::*,
     store::Tx,
     tasks::{Receipt, validate_media},
+    telegram::Deletions,
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as V, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{ErrorKind, Read, Write},
     path::{Path, PathBuf},
@@ -48,6 +49,17 @@ struct Entry {
     baseline: bool,
     done: bool,
     cursor: Option<String>,
+    #[serde(default)]
+    unavailable: bool,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    deleted_messages: BTreeSet<String>,
+}
+
+// Retain a failed batch for retry, scoped to the exact client that supplied it.
+#[derive(Default)]
+pub(crate) struct PendingDeletions {
+    owner: Session,
+    updates: Deletions,
 }
 
 // A dropped HTTP response can leave a still-running import. Reconcile only
@@ -82,6 +94,58 @@ impl Entry {
     }
     fn files_key(&self) -> String {
         format!("post-files-{}", self.id())
+    }
+    fn forget(&self, tx: &mut Tx) -> Result<()> {
+        let key = self.files_key();
+        for media in self.marks.keys() {
+            tx.del(&key, media)?;
+        }
+        tx.del("library", self.id())
+    }
+    // Match the channel's main messages only, never replies in the discussion.
+    fn message_ids(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(text(&self.post, "messageId")).chain(
+            self.post["messageIds"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(V::as_str),
+        )
+    }
+    fn anchor(&self) -> Option<&str> {
+        self.message_ids()
+            .find(|id| !self.deleted_messages.contains(*id))
+    }
+    fn deleted(&self) -> bool {
+        // Never discard an old album whose membership is unknown.
+        !self.deleted_messages.is_empty()
+            && (self.post["albumId"].is_null()
+                || self.post["messageIds"]
+                    .as_array()
+                    .is_some_and(|ids| !ids.is_empty() && ids.iter().all(V::is_string)))
+            && self.anchor().is_none()
+    }
+    fn source_status(&self) -> &'static str {
+        if self.deleted() {
+            "deleted"
+        } else if self.unavailable || self.anchor().is_none() {
+            "unavailable"
+        } else {
+            "available"
+        }
+    }
+    fn mark_deleted(&mut self, tx: &mut Tx, messages: &BTreeSet<String>) -> Result<()> {
+        let added: Vec<_> = self
+            .message_ids()
+            .filter(|id| messages.contains(*id) && !self.deleted_messages.contains(*id))
+            .map(str::to_owned)
+            .collect();
+        if !added.is_empty() {
+            self.deleted_messages.extend(added);
+            self.revision = uid();
+            tx.put("library", self.id(), self)?;
+        }
+        Ok(())
     }
     fn record(&mut self, tx: &mut Tx, media: &V, main: bool) -> Result<()> {
         validate_media(media)?;
@@ -144,6 +208,8 @@ impl Entry {
             baseline: false,
             done: false,
             cursor: None,
+            unavailable: false,
+            deleted_messages: BTreeSet::new(),
         };
         for media in entry.post["main"].as_array().unwrap().clone() {
             entry.record(tx, &media, true)?;
@@ -163,6 +229,8 @@ impl Entry {
                 "主帖身份已改变。"
             );
             self.post = post;
+            ensure!(!self.deleted(), "主帖已变化，请重新检查。");
+            self.unavailable = false;
             self.round += 1;
             self.cursor = None;
             for m in self.post["main"].as_array().unwrap().clone() {
@@ -334,7 +402,13 @@ impl Snapshot {
         })
     }
     fn describe(self) -> (V, bool) {
+        let source = self.entry.source_status();
+        let anchor = self.entry.anchor().map(str::to_owned);
         let mut post = self.entry.post;
+        post["sourceStatus"] = json!(source);
+        if let Some(id) = anchor {
+            post["messageId"] = json!(id);
+        }
         post["tags"] = json!(tags(text(&post, "text")));
         let mut labels = BTreeMap::new();
         if let Some(local) = &self.local {
@@ -374,7 +448,81 @@ impl Snapshot {
     }
 }
 
+// Both the count and the confirmation refer to the entire account, including
+// rows that are on another page or hidden by the current search.
+fn deleted_summary(s: &Session, entries: &[Entry]) -> Result<(usize, String)> {
+    let deleted: Vec<_> = entries
+        .iter()
+        .filter(|e| e.deleted())
+        .map(|e| (e.id(), &e.revision))
+        .collect();
+    let token = if deleted.is_empty() {
+        String::new()
+    } else {
+        digest(serde_json::to_vec(&(s, &deleted))?)
+    };
+    Ok((deleted.len(), token))
+}
+
 impl App {
+    pub(crate) fn flush_deletions(&self) {
+        if let Ok(s) = self.remote.session()
+            && let Err(e) = self.apply_deletions(&s)
+            && self.current(&s).is_ok()
+        {
+            self.record_fault(&e);
+        }
+    }
+
+    fn apply_deletions(&self, s: &Session) -> Result<()> {
+        let mut pending = self.deletions.lock().unwrap();
+        self.current(s)?;
+        // Retry any failed transaction before draining the bounded native queue.
+        if pending.owner == *s {
+            self.store_deletions(s, &pending.updates)?;
+        } else {
+            pending.owner = s.clone();
+        }
+        pending.updates = self.remote.take_deletions(s);
+        self.store_deletions(s, &pending.updates)?;
+        pending.updates.clear();
+        Ok(())
+    }
+
+    fn store_deletions(&self, s: &Session, updates: &Deletions) -> Result<()> {
+        if updates.is_empty() {
+            return Ok(());
+        }
+        self.write(s, |tx| {
+            for (chat, ids) in updates {
+                // Reader post IDs start with "<chat>:" for both albums and
+                // single posts. Unrelated chats need no library traversal.
+                for mut entry in tx.list::<Entry>(&format!("library:{chat}"))? {
+                    if text(&entry.post, "chatId") == chat {
+                        entry.mark_deleted(tx, ids)?;
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn forget_deleted(&self, s: &Session, v: &V) -> Result<V> {
+        let confirmed = required(v, "deletedToken")?;
+        self.write(s, |tx| {
+            let entries = tx.list::<Entry>("library")?;
+            let (count, token) = deleted_summary(s, &entries)?;
+            ensure!(
+                count > 0 && token == confirmed,
+                "已删除的主帖有变化，请刷新后重新确认。"
+            );
+            for entry in entries.iter().filter(|e| e.deleted()) {
+                entry.forget(tx)?;
+            }
+            Ok(json!({"removed":count}))
+        })
+    }
+
     async fn library_list(&self, s: &Session, v: &V) -> Result<V> {
         let (offset, limit) = page(v);
         let filter = text(v, "filter");
@@ -389,10 +537,12 @@ impl App {
             .filter_map(V::as_str)
             .map(|v| v.trim().to_lowercase())
             .collect::<Vec<_>>();
-        let (channels, mut snapshots, total) = self.db.read(&s.0, |tx| {
+        let (channels, mut snapshots, total, deleted) = self.db.read(&s.0, |tx| {
             let mut channels = BTreeMap::new();
             let mut entries = Vec::new();
-            for entry in tx.list::<Entry>("library")? {
+            let all = tx.list::<Entry>("library")?;
+            let summary = deleted_summary(s, &all)?;
+            for entry in all {
                 let p = &entry.post;
                 let chat = text(p, "chatId");
                 channels.insert(
@@ -436,7 +586,12 @@ impl App {
                 .into_iter()
                 .map(|e| Snapshot::read(tx, e, false, browse_only))
                 .collect::<Result<Vec<_>>>()?;
-            Ok((channels.into_values().collect::<Vec<_>>(), snapshots, total))
+            Ok((
+                channels.into_values().collect::<Vec<_>>(),
+                snapshots,
+                total,
+                summary,
+            ))
         })?;
         let result = tokio::task::spawn_blocking(move || {
             let rows = snapshots
@@ -451,7 +606,8 @@ impl App {
             } else {
                 rows
             };
-            json!({"items":items,"channels":channels,"total":total})
+            json!({"items":items,"channels":channels,"total":total,
+                "deletedCount":deleted.0,"deletedToken":deleted.1})
         })
         .await?;
         self.current(s)?;
@@ -469,22 +625,51 @@ impl App {
     async fn sync_post(&self, s: &Session, v: &V) -> Result<V> {
         let id = required(v, "id")?;
         let mut entry: Entry = self.db.read(&s.0, |t| t.need("library", id))?;
-        let from_head = v["reset"] == true || entry.done || entry.cursor.is_none();
-        let original = &entry.post;
+        ensure!(!entry.deleted(), "原帖已删除，可以查看已收录的内容。");
+        let anchor = entry.anchor().context("相册暂时不可访问，已保留原记录。")?;
+        let from_head = v["reset"] == true
+            || entry.done
+            || entry.cursor.is_none()
+            || entry.unavailable
+            || entry.post["messageId"] != anchor;
         let fresh = if from_head {
-            let post=self.read(s,json!({"action":"post","chatId":original["chatId"],"messageId":original["messageId"]})).await?;
-            check_post(&post, id)?;
-            Some(post)
+            let result = self
+                .read(
+                    s,
+                    json!({"action":"post","chatId":entry.post["chatId"],
+                "messageId":anchor}),
+                )
+                .await
+                .and_then(|post| {
+                    check_post(&post, id)?;
+                    Ok(post)
+                });
+            // Only a failed main-post read affects availability. A missing
+            // discussion, timeout or permission error never proves deletion.
+            if entry.unavailable != result.is_err() {
+                self.write(s, |tx| {
+                    let current: Entry = tx.need("library", id)?;
+                    ensure!(
+                        current.revision == entry.revision,
+                        "主帖已被更新，请重新打开。"
+                    );
+                    entry.unavailable = result.is_err();
+                    entry.revision = uid();
+                    tx.put("library", id, &entry)
+                })?;
+            }
+            Some(result?)
         } else {
             None
         };
         let page = self
             .read(
                 s,
-                json!({"action":"comments","post":fresh.as_ref().unwrap_or(original),
+                json!({"action":"comments","post":fresh.as_ref().unwrap_or(&entry.post),
             "cursor":if from_head{None}else{entry.cursor.as_ref()}}),
             )
             .await?;
+        self.apply_deletions(s)?;
         self.write(s, |tx| {
             let current: Entry = tx.need("library", id)?;
             ensure!(
@@ -564,6 +749,12 @@ impl App {
 
     pub async fn library_api(&self, s: &Session, v: &V) -> Result<V> {
         let action = required(v, "action")?;
+        if matches!(
+            action,
+            "library" | "libraryPost" | "syncPost" | "forgetDeleted"
+        ) {
+            self.apply_deletions(s)?;
+        }
         match action {
             "library" if v.get("checkImported").is_some() => {
                 let ids = v["checkImported"]
@@ -590,6 +781,7 @@ impl App {
             "libraryPost" => self.library_detail(s, v).await,
             "syncPost" => self.sync_post(s, v).await,
             "import" => self.import_posts(s, v).await,
+            "forgetDeleted" => self.forget_deleted(s, v),
             "seen" | "forget" => self.write(s, |tx| {
                 let id = required(v, "id")?;
                 let mut entry: Entry = tx.need("library", id)?;
@@ -600,11 +792,7 @@ impl App {
                     entry.revision = uid();
                     tx.put("library", id, &entry)?;
                 } else {
-                    let key = entry.files_key();
-                    for media in entry.marks.keys() {
-                        tx.del(&key, media)?;
-                    }
-                    tx.del("library", id)?;
+                    entry.forget(tx)?;
                 }
                 Ok(json!({"ok":true}))
             }),
@@ -1018,10 +1206,21 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct Stub(Mutex<VecDeque<V>>);
+    struct Stub {
+        replies: Mutex<VecDeque<V>>,
+        deleted: Mutex<Deletions>,
+    }
     impl Stub {
         fn push(&self, v: V) {
-            self.0.lock().unwrap().push_back(v)
+            self.replies.lock().unwrap().push_back(v)
+        }
+        fn delete(&self, chat: i64, messages: Vec<i64>) {
+            self.deleted
+                .lock()
+                .unwrap()
+                .entry(chat.to_string())
+                .or_default()
+                .extend(messages.iter().map(i64::to_string));
         }
     }
     #[async_trait::async_trait]
@@ -1032,17 +1231,26 @@ mod tests {
         fn session(&self) -> Result<Session> {
             Ok(("111".into(), 2))
         }
+        fn take_deletions(&self, expected: &Session) -> Deletions {
+            assert_eq!(expected, &self.session().unwrap());
+            std::mem::take(&mut *self.deleted.lock().unwrap())
+        }
         async fn auth(&self, _: V) -> Result<V> {
             unreachable!()
         }
-        async fn read(&self, g: u64, _: V) -> Result<V> {
+        async fn read(&self, g: u64, request: V) -> Result<V> {
             assert_eq!(g, 2);
-            Ok(self
-                .0
+            let reply = self
+                .replies
                 .lock()
                 .unwrap()
                 .pop_front()
-                .expect("unexpected Telegram read"))
+                .expect("unexpected Telegram read");
+            if reply["expectAnchor"].is_string() {
+                assert_eq!(request["messageId"], reply["expectAnchor"]);
+            }
+            ensure!(reply["fail"] != true, "暂时无法获取消息");
+            Ok(reply)
         }
         async fn chunk(&self, _: u64, _: i32, _: i64, _: i32) -> Result<Vec<u8>> {
             unreachable!()
@@ -1058,6 +1266,165 @@ mod tests {
         req["accountId"] = json!("111");
         req["generation"] = json!(2);
         app.call(req).await
+    }
+
+    #[tokio::test]
+    async fn failed_head_read_is_reversible_and_comments_never_prove_deletion() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let remote = Arc::new(Stub::default());
+        let app = App::new(root.path().into(), remote.clone())?;
+        app.db.write("111", |tx| {
+            Entry::create(tx, "post1", post())?;
+            // Records written before source status was introduced still open.
+            let mut old: V = tx.need("library", "post1")?;
+            old.as_object_mut().unwrap().remove("unavailable");
+            tx.put("library", "post1", &old)
+        })?;
+        let detail = json!({"action":"libraryPost","id":"post1","browseOnly":true});
+        let sync = json!({"action":"syncPost","id":"post1","browseOnly":true});
+        assert_eq!(
+            call(&app, detail.clone()).await?["sourceStatus"],
+            "available"
+        );
+        remote.push(json!({"fail":true}));
+        assert!(call(&app, sync.clone()).await.is_err());
+        let record = call(&app, detail.clone()).await?;
+        assert_eq!(record["sourceStatus"], "unavailable");
+        assert_eq!(record["media"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            call(&app, json!({"action":"library"})).await?["deletedCount"],
+            0
+        );
+
+        remote.push(post());
+        remote.push(json!({"fail":true}));
+        assert!(call(&app, sync.clone()).await.is_err());
+        assert_eq!(call(&app, detail).await?["sourceStatus"], "available");
+        remote.push(post());
+        remote.push(comments(vec![], None));
+        assert_eq!(call(&app, sync).await?["sourceStatus"], "available");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_all_album_members_confirm_deletion_even_across_restarts() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let remote = Arc::new(Stub::default());
+        let app = App::new(root.path().into(), remote.clone())?;
+        let mut album = post();
+        let id = "-1:album:8";
+        album["id"] = json!(id);
+        album["albumId"] = json!("8");
+        album["messageIds"] = json!(["1", "2", "3"]);
+        app.db
+            .write("111", |tx| Entry::create(tx, id, album.clone()))?;
+        let detail = json!({"action":"libraryPost","id":id,"browseOnly":true});
+        remote.delete(-2, vec![1, 2, 3]); // discussion
+        remote.delete(-1, vec![1, 1, 4]);
+        app.flush_deletions();
+        drop(app);
+        let app = App::new(root.path().into(), remote.clone())?;
+        let partial = call(&app, detail.clone()).await?;
+        assert_eq!(partial["sourceStatus"], "available");
+        assert_eq!(partial["messageId"], "2");
+        let sync = json!({"action":"syncPost","id":id,"browseOnly":true});
+        album["expectAnchor"] = json!("2");
+        album["messageId"] = json!("2");
+        album["messageIds"] = json!(["2", "3"]);
+        remote.push(album);
+        remote.push(comments(vec![], None));
+        assert_eq!(call(&app, sync.clone()).await?["sourceStatus"], "available");
+        remote.delete(-1, vec![3]);
+        assert_eq!(
+            call(&app, json!({"action":"library"})).await?["deletedCount"],
+            0
+        );
+        remote.delete(-1, vec![2]);
+        assert_eq!(call(&app, detail).await?["sourceStatus"], "deleted");
+        assert!(call(&app, sync).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn forget_deleted_requires_the_confirmed_account_snapshot_and_only_removes_indexes()
+    -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("image.png");
+        fs::write(&path, b"image")?;
+        let remote = Arc::new(Stub::default());
+        let app = App::new(root.path().into(), remote.clone())?;
+        let id = "-1:post:1";
+        let mut first_post = post();
+        first_post["id"] = json!(id);
+        let mut comment = media("2");
+        comment["postId"] = json!(id);
+        app.db
+            .write("222", |tx| Entry::create(tx, id, first_post.clone()))?;
+        app.db.write("111", |tx| {
+            Entry::create(tx, id, first_post.clone())?;
+            for (chat, mid) in [("-3","1"),("-1","4"),("-1","5")] {
+                let id = format!("{chat}:post:{mid}");
+                let p = json!({"id":id,"chatId":chat,"messageId":mid,"managed":true,"complete":true,"main":[]});
+                Entry::create(tx, &id, p)?;
+            }
+            let mut entry: Entry = tx.need("library", id)?;
+            entry.merge(tx, Some(first_post), comments(vec![comment], Some("page1")))?;
+            for kind in ["local","queue","batch","rule"] {
+                tx.put(kind, "1", &"preserved")?;
+            }
+            Ok(())
+        })?;
+        remote.push(json!({"fail":true}));
+        assert!(
+            call(&app, json!({"action":"syncPost","id":"-1:post:5"}))
+                .await
+                .is_err()
+        );
+        remote.delete(-1, vec![1]);
+        let list = json!({"action":"library","browseOnly":true,"chatId":"-3","limit":1});
+        let first = call(&app, list.clone()).await?;
+        assert_eq!(first["deletedCount"], 1);
+        assert_eq!(first["items"][0]["sourceStatus"], "available");
+        assert!(
+            call(&app, json!({"action":"forgetDeleted","ids":["-1:post:4"]}))
+                .await
+                .is_err()
+        );
+        remote.delete(-3, vec![1]);
+        let stale = json!({"action":"forgetDeleted","deletedToken":first["deletedToken"]});
+        assert!(call(&app, stale).await.is_err());
+        let second = call(&app, list).await?;
+        assert_eq!(second["deletedCount"], 2);
+        assert_eq!(second["total"], 1);
+        let purge = json!({"action":"forgetDeleted","deletedToken":second["deletedToken"]});
+        assert_eq!(call(&app, purge.clone()).await?["removed"], 2);
+        assert!(call(&app, purge).await.is_err());
+        let after = call(&app, json!({"action":"library","browseOnly":true})).await?;
+        assert_eq!(after["total"], 2);
+        assert_eq!(after["deletedCount"], 0);
+        assert!(
+            after["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["sourceStatus"] == "unavailable")
+        );
+        app.db.read("111", |tx| {
+            assert!(tx.list::<V>(&format!("post-files-{id}"))?.is_empty());
+            assert!(tx.get::<Entry>("library", "-1:post:4")?.is_some());
+            for kind in ["local", "queue", "batch", "rule"] {
+                assert_eq!(tx.need::<String>(kind, "1")?, "preserved");
+            }
+            Ok(())
+        })?;
+        assert_eq!(fs::read(path)?, b"image");
+        app.db.read("222", |tx| {
+            assert_eq!(
+                tx.need::<Entry>("library", id)?.source_status(),
+                "available"
+            );
+            Ok(())
+        })
     }
     #[tokio::test]
     async fn import_confirms_ownership_handles_partial_success_and_keeps_other_accounts_empty()

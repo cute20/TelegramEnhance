@@ -185,6 +185,9 @@ impl Client {
             Some("updateConnectionState") => {
                 self.state.lock().unwrap().set_connection(&event["state"])
             }
+            Some("updateDeleteMessages") if event.get("@extra").is_none() => {
+                self.state.lock().unwrap().deleted_messages(&event)
+            }
             _ => (),
         }
     }

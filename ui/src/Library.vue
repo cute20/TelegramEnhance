@@ -5,6 +5,7 @@ import {
   confirmAction,
   message,
   route,
+  toast,
   useBusy,
   usePoll,
 } from './session'
@@ -22,12 +23,22 @@ interface Results {
   items: LibraryPost[]
   total: number
   channels: Channel[]
+  deletedCount: number
+  deletedToken: string
 }
 const data = shallowRef<Results>()
 const opened = shallowRef<Detail>(),
   scan = ref<Scan>(),
   importing = ref(false)
 const { busy, error, run } = useBusy()
+const deleted = computed(() => opened.value?.sourceStatus === 'deleted')
+const unavailable = computed(() => opened.value?.sourceStatus === 'unavailable')
+const updateLabel = computed(() => {
+  if (busy.value) return '正在读取…'
+  if (unavailable.value) return '重新检查'
+  if (opened.value?.done) return '检查更新'
+  return opened.value?.cursor ? '继续读取评论' : '读取评论'
+})
 const filter = ref<keyof typeof tabs>('all'),
   q = ref(''),
   chatId = ref('')
@@ -122,19 +133,49 @@ function close() {
   fileOffset.value = 0
   error.value = ''
 }
+function readDetail(id: string) {
+  return api<Detail>('libraryPost', { id, browseOnly: true })
+}
 function open(p: LibraryPost) {
   void run(async () => {
-    const detail = await api<Detail>('libraryPost', { id: p.id, browseOnly: true })
+    const detail = await readDetail(p.id)
     if (route.value.page === 'library') opened.value = detail
+    if (detail.sourceStatus !== p.sourceStatus) await load()
   })
 }
-async function update(reset = false) {
-  if (!opened.value) return
-  opened.value = await api<Detail>('syncPost', { id: opened.value.id, reset, browseOnly: true })
+async function update(reset = unavailable.value || !!opened.value?.done) {
+  const post = opened.value
+  if (!post || deleted.value) return
+  try {
+    opened.value = await api<Detail>('syncPost', { id: post.id, reset, browseOnly: true })
+  } catch (err) {
+    // Only the server can distinguish an unavailable post from a failed comment read.
+    opened.value = await readDetail(post.id).catch(() => post)
+    if (!deleted.value) throw err
+  } finally {
+    await load()
+  }
   if (!bothZones.value) area.value = 'all'
   if (kindFilter.value && !kinds.value.has(kindFilter.value)) kindFilter.value = ''
   if (fileOffset.value >= visible.value.length) fileOffset.value = 0
-  await load()
+}
+function forgetDeleted() {
+  void run(async () => {
+    if (!data.value?.deletedCount) return
+    const { deletedCount, deletedToken } = data.value
+    const confirmed = await confirmAction(
+      `移除 ${deletedCount} 条已删除主帖？`,
+      '范围包括本账号全部频道，不受当前筛选和分页限制。仅移除 Telegram 已确认删除的主帖收录记录，保留暂时不可访问的主帖和所有本地文件。',
+      '确认移除',
+    )
+    if (!confirmed) return
+    try {
+      const { removed } = await api<{ removed: number }>('forgetDeleted', { deletedToken })
+      toast(`已移除 ${removed} 条主帖记录。`)
+    } finally {
+      await load()
+    }
+  })
 }
 function act(op: 'forget' | 'seen', id: string) {
   void run(async () => {
@@ -142,14 +183,14 @@ function act(op: 'forget' | 'seen', id: string) {
       op === 'forget' &&
       !(await confirmAction(
         '移出资源库？',
-        '仅移除此帖的收录记录。Telegram 原帖和本地文件会保留。',
+        '仅移除此帖的收录记录，不影响 Telegram 和本地文件。',
         '移出资源库',
       ))
     )
       return
     await api(op, { id })
     if (op === 'forget') close()
-    else opened.value = await api<Detail>('libraryPost', { id, browseOnly: true })
+    else opened.value = await readDetail(id)
     await load()
   })
 }
@@ -158,9 +199,14 @@ function act(op: 'forget' | 'seen', id: string) {
   <section>
     <header>
       <h1>资源库</h1>
-      <button v-if="data?.total || clearable" class="primary" @click="importing = true">
-        <Icon name="search" />预览频道或主帖
-      </button>
+      <div v-if="data?.total || clearable" class="actions">
+        <button v-if="data?.deletedCount" class="danger" :disabled="busy" @click="forgetDeleted">
+          一键移除已删除主帖（{{ data.deletedCount }}）
+        </button>
+        <button class="primary" @click="importing = true">
+          <Icon name="search" />预览频道或主帖
+        </button>
+      </div>
     </header>
     <div class="toolbar" v-if="data?.total || clearable">
       <div class="tabs">
@@ -199,7 +245,7 @@ function act(op: 'forget' | 'seen', id: string) {
       </button>
     </div>
     <p v-if="error && !opened" class="alert banner" role="alert">
-      {{ error }}<button @click="run(load)">重试</button>
+      {{ error }}<button @click="run(load)">刷新列表</button>
     </p>
     <div class="empty stack" v-if="!data?.items.length">
       <template v-if="data && !clearable">
@@ -219,12 +265,14 @@ function act(op: 'forget' | 'seen', id: string) {
     <div v-else :class="grid ? 'library' : 'list'">
       <article v-for="p in data.items" :key="p.id" class="box pad stack">
         <div class="spread">
-          <small class="ellipsis">{{ p.channelTitle }}</small
-          ><span v-if="p.unseen" class="status active">新增 {{ p.unseen }}</span>
+          <small class="ellipsis">{{ p.channelTitle }}</small>
+          <span v-if="p.sourceStatus === 'deleted'" class="status bad">原帖已删除</span>
+          <span v-else-if="p.sourceStatus === 'unavailable'" class="status warn">暂时不可访问</span>
+          <span v-else-if="p.unseen" class="status active">新增 {{ p.unseen }}</span>
         </div>
         <div class="row">
           <Thumb
-            v-if="p.main[0]"
+            v-if="p.sourceStatus !== 'deleted' && p.main[0]"
             :media="p.main[0]"
             :key="p.main[0].id + p.main[0].uniqueId + p.main[0].remoteId"
           />
@@ -272,23 +320,25 @@ function act(op: 'forget' | 'seen', id: string) {
     <Modal v-if="opened" :title="opened.title" :busy="busy" wide @close="close">
       <div class="spread">
         <p class="sub">{{ opened.channelTitle }} · {{ opened.date ? stamp(opened.date) : '发布时间未知' }}</p>
-        <a v-if="postLink(opened)" :href="postLink(opened)" target="_blank" rel="noreferrer">打开原帖</a>
+        <a v-if="!deleted && postLink(opened)" :href="postLink(opened)" target="_blank" rel="noreferrer">打开原帖</a>
       </div>
+      <p v-if="deleted" class="sub"><span class="status bad">原帖已删除</span> · 以下为之前收录的内容。</p>
+      <p v-else-if="unavailable" class="sub"><span class="status warn">暂时不可访问</span> · 已保留收录记录，可稍后重新检查。</p>
       <p v-if="opened.text" class="multiline post-body">{{ opened.text }}</p>
       <div class="spread">
-        <div class="actions">
-          <button :disabled="busy" @click="run(() => update(opened!.done))">
-            <Icon name="refresh" />{{
-              busy ? '正在读取…' : opened.done ? '检查更新' : opened.cursor ? '继续读取评论' : '读取评论'
-            }}
+        <div v-if="!deleted || opened.unseen" class="actions">
+          <button v-if="!deleted" :disabled="busy" @click="run(update)">
+            <Icon name="refresh" />{{ updateLabel }}
           </button>
           <button v-if="opened.unseen" class="link" :disabled="busy" @click="act('seen', opened.id)">
             标为已查看
           </button>
         </div>
-        <small>{{ media.length }} 项媒体 · {{ opened.done ? '评论已读完' : '还有评论未读取' }}</small>
+        <small>
+          {{ media.length }} 项媒体<template v-if="!deleted"> · {{ opened.done ? '评论已读完' : '还有评论未读取' }}</template>
+        </small>
       </div>
-      <p v-if="opened.warning" class="alert">{{ opened.warning }}</p>
+      <p v-if="!deleted && opened.warning" class="alert">{{ opened.warning }}</p>
       <p v-if="error" role="alert" class="alert">{{ error }}</p>
       <div v-if="bothZones || kinds.size > 1" class="spread media-filters">
         <div v-if="bothZones" class="tabs" role="group" aria-label="按内容位置筛选">
@@ -306,7 +356,8 @@ function act(op: 'forget' | 'seen', id: string) {
       <template v-for="zone in zones" :key="zone">
         <h3 v-if="page.some((f) => f.zone === zone)">{{ labels[zone] }}</h3>
         <div class="row line" v-for="f in page.filter((x) => x.zone === zone)" :key="f.id">
-          <Thumb :media="f" :key="f.id + f.uniqueId + f.remoteId" />
+          <span v-if="deleted" class="tile"><Icon :name="f.kind" /></span>
+          <Thumb v-else :media="f" :key="f.id + f.uniqueId + f.remoteId" />
           <div class="grow break">
             <span v-if="f.unseen" class="status active">新增</span> <strong>{{ f.name }}</strong>
             <div class="sub">{{ mediaKinds[f.kind] }} · {{ bytes(f.size) }}</div>
@@ -317,7 +368,7 @@ function act(op: 'forget' | 'seen', id: string) {
       <details>
         <summary>更多操作</summary>
         <div class="actions">
-          <button v-if="opened.cursor && !opened.done" :disabled="busy" @click="run(() => update(true))">从头核对</button>
+          <button v-if="!deleted && !unavailable && opened.cursor && !opened.done" :disabled="busy" @click="run(() => update(true))">从头核对</button>
           <button class="danger" :disabled="busy" @click="act('forget', opened.id)">移出资源库</button>
         </div>
       </details>
