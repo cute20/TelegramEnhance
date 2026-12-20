@@ -406,6 +406,18 @@ impl Snapshot {
         let anchor = self.entry.anchor().map(str::to_owned);
         let mut post = self.entry.post;
         post["sourceStatus"] = json!(source);
+        // A partially deleted album can still be opened through a surviving
+        // message. Keep the old index visible, but don't link its missing items.
+        let mark_deleted = |m: &mut V| {
+            if m["zone"] == "main" && self.entry.deleted_messages.contains(text(m, "messageId")) {
+                m["sourceDeleted"] = json!(true);
+            }
+        };
+        if !self.entry.deleted_messages.is_empty()
+            && let Some(main) = post["main"].as_array_mut()
+        {
+            main.iter_mut().for_each(mark_deleted);
+        }
         if let Some(id) = anchor {
             post["messageId"] = json!(id);
         }
@@ -423,6 +435,7 @@ impl Snapshot {
         post["cursor"] = json!(self.entry.cursor);
         if let Some(mut files) = self.files {
             for m in &mut files {
+                mark_deleted(m);
                 let id = text(m, "id").to_owned();
                 m["unseen"] = json!(self.entry.marks.get(&id).is_some_and(|m| m.unseen));
                 let Some(local) = self.local.as_ref().and_then(|map| map.get(&id)) else {
@@ -1327,6 +1340,8 @@ mod tests {
         let partial = call(&app, detail.clone()).await?;
         assert_eq!(partial["sourceStatus"], "available");
         assert_eq!(partial["messageId"], "2");
+        assert_eq!(partial["main"][0]["sourceDeleted"], true);
+        assert_eq!(partial["media"][0]["sourceDeleted"], true);
         let sync = json!({"action":"syncPost","id":id,"browseOnly":true});
         album["expectAnchor"] = json!("2");
         album["messageId"] = json!("2");

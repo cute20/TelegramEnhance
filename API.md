@@ -2,6 +2,9 @@
 
 ## Changes in 2.2
 
+- `status.hasTelegramHandler` reports whether the local desktop has registered the `tg:` scheme. Use `https://t.me` links when this flag is missing or false.
+- For a partially deleted album, the library supplies the surviving `messageId` for the main link. An item marked `sourceDeleted: true` in `main` or `media` has no live link. Comment links use the channel post ID and the reply message ID, never the discussion thread root.
+
 - `resolve {source,libraryPreview:true}` also accepts Telegram channel invitations. The client checks membership and management rights without joining. Use only the resolved channel ID in history requests and saved channel scans. Post links can be previewed with `post` or converted to the parent channel for `resolve`. A channel preview alone never imports posts.
 - The resource library sends `browseOnly:true` on `library`, `libraryPost` and `syncPost`. These reads skip download queues and local file checks, omit `saved`, `local`, `taskId` and `path`, and ignore the legacy `missing` filter.
 - `status.platform` identifies the host (`windows` or `linux`). The `SYSTEM` proxy mode reads Windows user settings or Linux proxy environment variables on the host.

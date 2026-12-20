@@ -15,6 +15,7 @@ export interface Preferences {
 }
 export interface Status {
   platform: string
+  hasTelegramHandler?: boolean
   pendingWrite?: { action: 'create' | 'saveRule'; operationId: string } | null
   backgroundError?: string | null
   nativeLoaded: boolean
@@ -70,6 +71,7 @@ export interface Media {
   date: number
   thumbnail: boolean
   zone: 'main' | 'comment' | 'bot'
+  sourceDeleted?: boolean
 }
 export interface Post {
   id: string

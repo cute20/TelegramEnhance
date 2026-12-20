@@ -9,6 +9,8 @@ sys.dont_write_bytecode = True
 import browser as fixture
 
 default_handle = fixture.handle
+# TDLib encodes channel 123456 using a fixed offset, including leading zeroes.
+fixture.channel["id"] = "-1000000123456"
 source = [fixture.post(i) for i in range(1, 6)]
 private = dict(fixture.channel, id="-1003141592653", title="测试频道")
 post_link = "https://t.me/c/3141592653/199"
@@ -18,16 +20,25 @@ requests = []
 
 
 def private_post(n):
+    files = [dict(fixture.media(n), chatId=private["id"])]
+    if n == 190:
+        files.append(dict(fixture.media(191), chatId=private["id"]))
     return dict(fixture.post(n), chatId=private["id"], channelTitle=private["title"],
-                main=[dict(fixture.media(n), chatId=private["id"])])
+                main=files)
+
+
+def comment_media(n):
+    # The discussion chat and its thread root must not replace the source post.
+    return dict(fixture.media(n, "comment"), chatId="-1000000765432", threadId=str(2 << 20),
+                postChatId=fixture.channel["id"], postMessageId=str(1 << 20), postId="1")
 
 
 library_files = [
     dict(fixture.media(1), name="主帖图片.jpg", kind="photo", local="none"),
     dict(fixture.media(2), name="主帖视频.mp4", local="saved", path=r"D:\Private\主帖视频.mp4"),
-    dict(fixture.media(3, "comment"), name="评论视频.mp4", local="queued", taskId="running"),
-    dict(fixture.media(4, "comment"), name="评论图片.jpg", kind="photo", local="missing"),
-] + [dict(fixture.media(i, "comment"), kind="audio", name=f"评论音频{i}.ogg") for i in range(5, 26)]
+    dict(comment_media(3), name="评论视频.mp4", local="queued", taskId="running"),
+    dict(comment_media(4), name="评论图片.jpg", kind="photo", local="missing"),
+] + [dict(comment_media(i), kind="audio", name=f"评论音频{i}.ogg") for i in range(5, 26)]
 original = dict(fixture.media(6, "bot"), name="原消息.mp4", chatId="42")
 changed = dict(original, name="替换文件.mp4", uniqueId="replacement", remoteId="new")
 untouched = dict(fixture.media(7, "bot"), name="保留文件.mp4", chatId="42")
@@ -83,7 +94,8 @@ def handle(body):
                 assert body["id"] == "2" and body["reset"] is True
                 post.update(sourceStatus="available", done=True)
             return dict(post, cursor=None, media=post["main"])
-        return dict(fixture.post(1), done=True, cursor=None, files=len(library_files), media=library_files)
+        return dict(fixture.post(1), done=True, cursor=None, files=len(library_files), media=library_files,
+                    main=library_files[:2], messageIds=[m["messageId"] for m in library_files[:2]], albumId="8")
     if action == "create":
         created.append([m["uniqueId"] for m in body["media"]])
     if action == "bot":
@@ -123,6 +135,15 @@ def intercept(route):
     return fixture.intercept(route)
 
 
+def expect_telegram(view, href):
+    # Inspect the link without sending private links to a real Telegram client.
+    link = view.locator(f'a[href="{href}"]')
+    expect(link).to_be_visible()
+    expect(link).to_contain_text("在 Telegram 查看")
+    expect(link).to_have_attribute("target", "_blank")
+    assert {"noopener", "noreferrer"} <= set(link.get_attribute("rel").split())
+
+
 def verify_deleted_posts(page):
     fixture.library[:] = [
         dict(fixture.post(1), sourceStatus="available"),
@@ -137,10 +158,12 @@ def verify_deleted_posts(page):
     remove = page.get_by_role("button", name="一键移除已删除主帖")
     removals = lambda: [r for r in requests if r["action"] in ("forget", "forgetDeleted")]
     expect(page.get_by_text("原帖已删除", exact=True)).to_have_count(2)
+    expect(card(3).get_by_role("link")).to_have_count(0)
+    expect(card(4).get_by_role("link")).to_have_count(0)
     open_post(3)
     expect(dialog.get_by_text("原帖已删除", exact=True)).to_be_visible()
     expect(dialog).to_contain_text(fixture.media(3)["name"])
-    expect(dialog.get_by_role("link", name="打开原帖")).to_have_count(0)
+    expect(dialog.get_by_role("link")).to_have_count(0)
     for label in ("读取评论", "检查更新", "重新检查"):
         expect(dialog.get_by_role("button", name=label)).to_have_count(0)
     fixture.assert_browse_only(dialog)
@@ -211,7 +234,11 @@ def verify(page):
     dialog.get_by_role("button", name="预览", exact=True).click()
     expect(dialog.get_by_text(private_post(190)["text"], exact=True)).to_be_visible()
     expect(dialog).to_contain_text(fixture.media(190)["name"])
-    expect(dialog.get_by_role("link", name="打开原帖")).to_have_attribute("href", "https://t.me/c/3141592653/190")
+    expect_telegram(dialog, "https://t.me/c/3141592653/190")
+    expect_telegram(dialog.locator(".row").filter(has_text=fixture.media(190)["name"]),
+                    "https://t.me/c/3141592653/190?single")
+    expect_telegram(dialog.locator(".row").filter(has_text=fixture.media(191)["name"]),
+                    "https://t.me/c/3141592653/191?single")
     expect(dialog.locator('input[type="checkbox"]:checked')).to_have_count(0)
     fixture.screen(page, "channel-preview")
     page.keyboard.press("Escape")
@@ -223,6 +250,9 @@ def verify(page):
     click("只看这条主帖")
     expect(dialog.get_by_label("选中当前已读取的 1 帖")).to_be_checked()
     expect(dialog.get_by_text(private_post(199)["title"], exact=True)).to_be_visible()
+    dialog.get_by_role("button", name="预览", exact=True).click()
+    expect_telegram(dialog, post_link)
+    expect(dialog.get_by_role("link")).to_have_count(1)
     # Hold the first history response until the user asks to pause.
     pending = []
     def pause_first(route):
@@ -290,19 +320,33 @@ def verify(page):
     assert imports == [["1", "2", "3"], ["3", "4", "5"]] and not fixture.scans
     assert [p["id"] for p in fixture.library] == ["1", "2", "3", "4", "5"]
 
-    click("查看详情")
+    first = page.get_by_role("article").filter(has_text=source[0]["title"])
+    second = page.get_by_role("article").filter(has_text=source[1]["title"])
+    origin = "https://t.me/c/123456/1"
+    expect_telegram(first, origin)
+    click("列表")
+    expect_telegram(second, "https://t.me/c/123456/2")
+    fixture.screen(page, "library-list")
+    click("卡片")
+    first.get_by_role("button", name="查看详情").click()
     expect(dialog.get_by_text(source[0]["text"], exact=True)).to_be_visible()
-    expect(dialog.get_by_role("link", name="打开原帖")).to_have_attribute("href", "https://t.me/c/123456/1")
+    expect_telegram(dialog, origin)
+    row = lambda name: dialog.locator(".line").filter(has_text=name)
+    expect_telegram(row("主帖图片.jpg"), origin + "?single")
+    expect_telegram(row("主帖视频.mp4"), "https://t.me/c/123456/2?single")
+    expect_telegram(row("评论视频.mp4"), origin + "?comment=3")
     # Even when a previous server includes local file metadata, browsing has no download controls.
     fixture.assert_browse_only(dialog)
     expect(dialog).not_to_contain_text(r"D:\Private")
     expect(dialog.get_by_text("评论音频25.ogg")).not_to_be_visible()
     dialog.get_by_role("button", name="下一页").click()
     expect(dialog.get_by_text("评论音频25.ogg")).to_be_visible()
+    expect_telegram(row("评论音频25.ogg"), origin + "?comment=25")
     kinds = dialog.get_by_label("按媒体类型筛选")
     kinds.select_option("photo")
     expect(dialog.get_by_text("主帖图片.jpg")).to_be_visible()
     expect(dialog.get_by_text("评论图片.jpg")).to_be_visible()
+    expect_telegram(row("评论图片.jpg"), origin + "?comment=4")
     expect(dialog.get_by_text("主帖视频.mp4")).not_to_be_visible()
     expect(dialog.get_by_text("评论视频.mp4")).not_to_be_visible()
     expect(dialog.get_by_role("button", name="下一页")).not_to_be_visible()

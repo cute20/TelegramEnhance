@@ -1,4 +1,4 @@
-import type { Kind, Duplicate, Task, Post, Subscription, Rule, Media } from './models.ts'
+import type { Kind, Duplicate, Task, Post, Subscription, Rule, Media, LibraryPost } from './models.ts'
 
 export const mediaKinds: Record<Kind, string> = {
   video: '视频',
@@ -147,9 +147,46 @@ export function librarySource(input: string): { channel: string; post?: string; 
   }
   return { channel: source }
 }
-export function postLink(post: Pick<Post, 'chatId' | 'messageId'>) {
-  if (!/^-100\d+$/.test(post.chatId) || !/^\d+$/.test(post.messageId)) return ''
-  return 'https://t.me/c/' + post.chatId.slice(4) + '/' + (BigInt(post.messageId) >> 20n)
+function serverMessageId(raw: string) {
+  if (!/^[1-9]\d{0,15}$/.test(raw)) return
+  const id = BigInt(raw)
+  // Never round a local or pending TDLib message down to a different post.
+  if (id % 1048576n !== 0n) return
+  return String(id >> 20n)
+}
+
+type LinkPost = Pick<Post, 'chatId' | 'messageId'> & Partial<Pick<LibraryPost, 'sourceStatus'>>
+type LinkMedia = Pick<Media, 'chatId' | 'messageId' | 'zone' | 'sourceDeleted'>
+
+export function telegramLinks(post: LinkPost, media?: LinkMedia) {
+  if (post.sourceStatus === 'deleted' || media?.sourceDeleted || media?.zone === 'bot') return
+  // Invert librarySource's channel offset. Also accept short -100… IDs.
+  const channel = /^-1\d{12}$/.test(post.chatId)
+    ? -1000000000000n - BigInt(post.chatId)
+    : /^-100\d{1,9}$/.test(post.chatId) ? BigInt(post.chatId.slice(4)) : 0n
+  if (channel <= 0n) return
+  let message = serverMessageId(post.messageId)
+  if (!message) return
+  let option = ''
+  if (media) {
+    const item = serverMessageId(media.messageId)
+    if (!item) return
+    if (media.zone === 'comment') {
+      // The comment belongs to the discussion group. Its link starts at the channel post.
+      option = 'comment=' + item
+    } else {
+      if (media.chatId !== post.chatId) return
+      message = item
+      option = 'single'
+    }
+  }
+  return {
+    web: `https://t.me/c/${channel}/${message}` + (option ? '?' + option : ''),
+    desktop: `tg://privatepost?channel=${channel}&post=${message}` + (option ? '&' + option : ''),
+  }
+}
+export function postLink(post: LinkPost) {
+  return telegramLinks(post)?.web ?? ''
 }
 export function taskProgress(t: Pick<Task, 'state' | 'saved' | 'skipped' | 'count'>) {
   if (t.state === 'completed' || t.skipped) {

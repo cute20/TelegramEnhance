@@ -1,6 +1,7 @@
 //! Account and generation scoped access to a single Telegram user session.
 //! Never accept raw TDLib JSON from HTTP clients.
 mod config;
+mod desktop;
 mod download;
 mod native;
 mod state;
@@ -140,6 +141,7 @@ impl Telegram {
     }
 
     pub fn status(&self) -> Value {
+        let has_handler = desktop::has_telegram_handler();
         let state = self.state.lock().unwrap();
         let config = &state.config;
         let generation = state.client.as_ref().map_or(0, |c| c.id as u64);
@@ -166,6 +168,7 @@ impl Telegram {
             .or(auth.error.clone());
         json!({
             "platform":std::env::consts::OS,
+            "hasTelegramHandler":has_handler,
             "nativeLoaded":self.native.is_some(),"nativeVersion":self.native.as_ref().map_or("",|n|n.version.as_str()),
             "accountId":if auth.ready(){auth.account.clone()}else{None},"generation":generation,
             "authorized":auth.ready(),"online":auth.connection=="READY" && auth.ready(),
@@ -485,6 +488,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let tg = Telegram::new(root.path().into(), root.path().join("missing.dll")).unwrap();
         assert_eq!(tg.status()["nativeLoaded"], false);
+        assert!(tg.status()["hasTelegramHandler"].is_boolean());
         assert_eq!(tg.status()["stage"], "DISCONNECTED");
         assert!(tg.status()["error"].is_string());
         assert!(tg.command(json!({"action":"connect"})).await.is_err());

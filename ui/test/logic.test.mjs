@@ -9,6 +9,7 @@ import {
   scopeChanged,
   timeRange,
   postLink,
+  telegramLinks,
   isPostLink,
   librarySource,
   taskProgress,
@@ -53,6 +54,35 @@ test('post links preserve 64-bit TDLib message ids and limit sources to telegram
   assert.equal(isPostLink('https://t.me.example/a/1234'), false)
   assert.equal(isPostLink('https://t.me/name'), false)
   assert.equal(postLink({ chatId: '1', messageId: 'bad' }), '')
+})
+test('Telegram links select the exact post, album member or discussion comment', () => {
+  const mid = n => String(BigInt(n) << 20n)
+  const post = { chatId: '-1003141592653', messageId: mid(200) }
+  const web = 'https://t.me/c/3141592653/200'
+  const desktop = 'tg://privatepost?channel=3141592653&post=200'
+  assert.deepEqual(telegramLinks(post), { web, desktop })
+  const file = { zone: 'main', chatId: post.chatId, messageId: mid(201) }
+  assert.deepEqual(telegramLinks(post, file), {
+    web: 'https://t.me/c/3141592653/201?single',
+    desktop: 'tg://privatepost?channel=3141592653&post=201&single',
+  })
+  const comment = { zone: 'comment', chatId: '-1001111111111', messageId: mid(912345678) }
+  assert.deepEqual(telegramLinks(post, comment), {
+    web: web + '?comment=912345678',
+    desktop: desktop + '&comment=912345678',
+  })
+  for (const channel of ['1234', '3141592653', '11234567890']) {
+    const link = 'https://t.me/c/' + channel + '/200'
+    assert.equal(postLink({ ...post, chatId: librarySource(link).channel }), link)
+  }
+  assert.equal(telegramLinks({ ...post, sourceStatus: 'deleted' }, comment), undefined)
+  assert.equal(telegramLinks(post, { ...file, sourceDeleted: true }), undefined)
+  assert.equal(telegramLinks(post, { ...file, chatId: '-1001111111111' }), undefined)
+  assert.equal(telegramLinks(post, { ...comment, zone: 'bot' }), undefined)
+  for (const messageId of ['0', '-1', '1048577', 'abc', '1048576&comment=77']) {
+    assert.equal(postLink({ ...post, messageId }), '')
+    assert.equal(telegramLinks(post, { ...comment, messageId }), undefined)
+  }
 })
 test('a post can preview its whole channel without changing the single download source', () => {
   const post = 'https://t.me/c/3141592653/199'

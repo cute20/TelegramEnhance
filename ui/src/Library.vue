@@ -10,11 +10,12 @@ import {
   usePoll,
 } from './session'
 import type { Channel, Detail, Kind, LibraryPost, Scan } from './models'
-import { bytes, mediaKinds, postLink, stamp } from './logic'
+import { bytes, mediaKinds, stamp } from './logic'
 import Icon from './Icon.vue'
 import Modal from './Modal.vue'
 import Pager from './Pager.vue'
 import Thumb from './Thumb.vue'
+import TelegramLink from './TelegramLink.vue'
 import ImportPosts from './ImportPosts.vue'
 
 const api = useWorkspaceApi()
@@ -272,14 +273,14 @@ function act(op: 'forget' | 'seen', id: string) {
         </div>
         <div class="row">
           <Thumb
-            v-if="p.sourceStatus !== 'deleted' && p.main[0]"
+            v-if="p.sourceStatus !== 'deleted' && p.main[0] && !p.main[0].sourceDeleted"
             :media="p.main[0]"
             :key="p.main[0].id + p.main[0].uniqueId + p.main[0].remoteId"
           />
           <span v-else class="tile"><Icon name="file" /></span>
           <div class="grow">
             <h3 class="clamp">{{ p.title }}</h3>
-            <small>{{ p.date ? stamp(p.date) : '发布时间未知' }}</small>
+            <small>{{ p.date ? stamp(p.date) : '发布时间未知' }} · {{ p.files ? p.files + ' 项媒体' : '暂无媒体' }}</small>
           </div>
         </div>
         <div v-if="p.tags?.length" class="actions">
@@ -291,8 +292,8 @@ function act(op: 'forget' | 'seen', id: string) {
             </div>
           </details>
         </div>
-        <div class="spread">
-          <small>{{ p.files ? p.files + ' 项媒体' : '暂无媒体' }}</small>
+        <div class="spread post-actions">
+          <TelegramLink :post="p" />
           <button :disabled="busy" @click="open(p)">查看详情</button>
         </div>
       </article>
@@ -318,9 +319,9 @@ function act(op: 'forget' | 'seen', id: string) {
       @added="load"
     />
     <Modal v-if="opened" :title="opened.title" :busy="busy" wide @close="close">
-      <div class="spread">
+      <div class="spread post-actions">
         <p class="sub">{{ opened.channelTitle }} · {{ opened.date ? stamp(opened.date) : '发布时间未知' }}</p>
-        <a v-if="!deleted && postLink(opened)" :href="postLink(opened)" target="_blank" rel="noreferrer">打开原帖</a>
+        <TelegramLink :post="opened" />
       </div>
       <p v-if="deleted" class="sub"><span class="status bad">原帖已删除</span> · 以下为之前收录的内容。</p>
       <p v-else-if="unavailable" class="sub"><span class="status warn">暂时不可访问</span> · 已保留收录记录，可稍后重新检查。</p>
@@ -355,13 +356,14 @@ function act(op: 'forget' | 'seen', id: string) {
       <p v-if="media.length && !visible.length" class="sub">没有符合筛选条件的媒体。</p>
       <template v-for="zone in zones" :key="zone">
         <h3 v-if="page.some((f) => f.zone === zone)">{{ labels[zone] }}</h3>
-        <div class="row line" v-for="f in page.filter((x) => x.zone === zone)" :key="f.id">
-          <span v-if="deleted" class="tile"><Icon :name="f.kind" /></span>
+        <div class="row line media-row" v-for="f in page.filter((x) => x.zone === zone)" :key="f.id">
+          <span v-if="deleted || f.sourceDeleted" class="tile"><Icon :name="f.kind" /></span>
           <Thumb v-else :media="f" :key="f.id + f.uniqueId + f.remoteId" />
           <div class="grow break">
             <span v-if="f.unseen" class="status active">新增</span> <strong>{{ f.name }}</strong>
-            <div class="sub">{{ mediaKinds[f.kind] }} · {{ bytes(f.size) }}</div>
+            <div class="sub">{{ mediaKinds[f.kind] }} · {{ bytes(f.size) }}<template v-if="!deleted && f.sourceDeleted"> · 原媒体已删除</template></div>
           </div>
+          <TelegramLink :post="opened" :media="f" />
         </div>
       </template>
       <Pager :limit="limit" :offset="fileOffset" :total="visible.length" @select="fileOffset = $event" />
@@ -390,5 +392,19 @@ function act(op: 'forget' | 'seen', id: string) {
 }
 .media-filters {
   flex-wrap: wrap;
+}
+.post-actions {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.post-actions button {
+  margin-left: auto;
+}
+.media-row {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+.media-row .grow {
+  flex-basis: 140px;
 }
 </style>

@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { bytes, postLink, stamp } from './logic'
+import { bytes, stamp } from './logic'
 import type { Post } from './models'
 import { checkedKeys } from './scan'
 import Pager from './Pager.vue'
 import Thumb from './Thumb.vue'
+import TelegramLink from './TelegramLink.vue'
 
 const props = defineProps<{ posts: Post[]; done: boolean; blocked?: string[]; disabled?: boolean; preview?: boolean }>()
 const selected = defineModel<string[]>({ required: true })
@@ -56,12 +57,13 @@ watch(
           @click="expanded = expanded === p.id ? '' : p.id">{{ expanded === p.id ? '收起' : '预览' }}</button>
       </div>
       <div v-if="preview && expanded === p.id" class="postPreview stack">
+        <TelegramLink :post="p" />
         <p v-if="p.text" class="multiline">{{ p.text }}</p>
         <div v-for="file in p.main" class="row" :key="file.id">
           <Thumb :media="file" />
           <span class="grow break">{{ file.name }}<small class="block">{{ bytes(file.size) }}</small></span>
+          <TelegramLink v-if="p.main.length > 1 || file.messageId !== p.messageId" :post="p" :media="file" />
         </div>
-        <a v-if="postLink(p)" :href="postLink(p)" target="_blank" rel="noreferrer">打开原帖</a>
       </div>
     </div>
     <Pager :offset="offset" :limit="limit" :total="posts.length" @select="
@@ -85,5 +87,12 @@ watch(
   background: var(--soft);
   border-radius: var(--rad);
   gap: 10px;
+}
+.postPreview .row {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+.postPreview .grow {
+  flex-basis: 140px;
 }
 </style>
