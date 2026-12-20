@@ -3,6 +3,8 @@ import { computed, nextTick, ref, watch, watchEffect } from 'vue'
 import { liveScan } from './session'
 import { status, route, loadingError, refresh, navigate, drafts, draftFor, blocked, useWorkspaceApi, useBusy, toast } from './session'
 import { navNames } from './logic'
+import { displaySetting, theme } from './appearance'
+import type { Channel } from './models'
 import Icon from './Icon.vue'
 import Preferences from './Preferences.vue'
 import Tasks from './Tasks.vue'
@@ -36,6 +38,19 @@ const pending = computed(() =>
 )
 const editors = ref<InstanceType<typeof Editor>[]>([])
 const avatar = computed(() => Array.from(current.value.displayName || 'T')[0])
+const sidebar = displaySetting('sidebar', ['open', 'rail'])
+const rail = computed(() => sidebar.value === 'rail')
+const sideLabel = computed(() => rail.value ? '展开侧栏' : '收起侧栏')
+const themeLabel = computed(() => theme.value === 'light' ? '切换到深色模式' : '切换到浅色模式')
+const channels = ref<Channel[]>([])
+const libraryChannel = ref('')
+function chooseChannel(id: string) {
+  libraryChannel.value = libraryChannel.value === id ? '' : id
+  window.scrollTo({ top: 0 })
+}
+function switchTheme() {
+  theme.value = theme.value === 'light' ? 'dark' : 'light'
+}
 watchEffect(() => {
   blocked.value = editors.value.some((e) => e.cannotLeave)
 })
@@ -64,37 +79,59 @@ function showSettings() {
 }
 </script>
 <template>
-  <aside id="sidebar" aria-label="工作区">
-    <div class="row brand">
-      <span class="logo"><Icon name="plane" /></span><span>Telegram 资源台</span>
+  <aside id="sidebar" aria-label="工作区" :class="{ rail }">
+    <div class="wordmark">
+      <img src="./mark.svg" width="36" height="36" alt="" />
+      <span>Telegram 资源台</span>
+      <button class="shell-icon" :aria-label="sideLabel" :title="sideLabel"
+        @click="sidebar = rail ? 'open' : 'rail'"><Icon name="panel" /></button>
     </div>
-    <button class="primary" @click="start"><Icon name="plus" />新建下载</button>
-    <nav>
+    <nav aria-label="主导航">
       <button
         v-for="k in nav"
         :key="k"
-        class="nav"
+        class="way"
+        :aria-label="navNames[k]"
+        :title="navNames[k]"
         :class="{ on: active === k }"
         :aria-current="active === k ? 'page' : undefined"
         @click="navigate({ page: k }, false)"
       >
-        <Icon :name="k" />{{ navNames[k]
-        }}<em
+        <Icon :name="k" /><span>{{ navNames[k] }}</span><em
           v-if="k === 'task' && current.summary.attention"
           :aria-label="current.summary.attention + ' 项待我处理'"
           >{{ current.summary.attention }}</em
         >
       </button>
     </nav>
-    <div class="navBottom">
-      <button class="nav" :class="{ on: active === 'settings' }" @click="showSettings">
-        <Icon name="settings" />设置
+    <button class="new-job" title="新建下载" aria-label="新建下载" @click="start">
+      <Icon name="plus" /><span>新建下载</span>
+    </button>
+    <section class="shortcuts" v-if="active === 'library' && channels.length">
+      <h2>收录频道 <span>{{ channels.length }}</span></h2>
+      <div class="channel-list">
+        <button v-for="(channel, index) in channels" :key="channel.id"
+          :title="channel.title" :aria-label="'筛选频道 ' + channel.title"
+          :aria-pressed="libraryChannel === channel.id" @click="chooseChannel(channel.id)">
+          <span class="monogram" :class="'tone-' + index % 5" aria-hidden="true">{{ Array.from(channel.title)[0] }}</span>
+          <span class="ellipsis">{{ channel.title }}</span>
+          <Icon v-if="libraryChannel === channel.id" name="tick" />
+        </button>
+      </div>
+    </section>
+    <div class="system">
+      <button class="way" :class="{ on: active === 'settings' }" aria-label="设置" title="设置"
+        :aria-current="active === 'settings' ? 'page' : undefined" @click="showSettings">
+        <Icon name="settings" /><span>设置</span>
       </button>
-      <div class="profile row">
-        <span class="avatar">{{ avatar }}</span>
+      <button class="shell-icon" :aria-label="themeLabel" :title="themeLabel" @click="switchTheme">
+        <Icon :name="theme === 'light' ? 'moon' : 'sun'" />
+      </button>
+      <div class="profile row" :title="current.displayName ?? current.accountId ?? ''">
+        <span class="avatar" aria-hidden="true">{{ avatar }}</span>
         <div class="grow">
           <strong class="ellipsis">{{ current.displayName || current.accountId }}</strong>
-          <span class="status" :class="{ good: current.online }">{{
+          <span class="connection" :class="{ online: current.online }">{{
             current.online ? '已连接' : '等待联网'
           }}</span>
         </div>
@@ -108,7 +145,14 @@ function showSettings() {
       </div>
       <button :disabled="delivery.busy.value" @click="checkPrevious">核对上次提交</button>
     </div>
-    <div class="compactMark">{{ current.displayName }} · {{ current.online ? '已连接' : '等待联网' }}</div>
+    <div class="mobile-head">
+      <img src="./mark.svg" width="28" height="28" alt="" />
+      <strong>Telegram 资源台</strong>
+      <span class="connection" :class="{ online: current.online }">{{ current.online ? '已连接' : '等待联网' }}</span>
+      <button class="shell-icon" :aria-label="themeLabel" :title="themeLabel" @click="switchTheme">
+        <Icon :name="theme === 'light' ? 'moon' : 'sun'" />
+      </button>
+    </div>
     <div role="alert" class="alert banner" v-if="current.backgroundError">
       <span>后台运行异常 · {{ current.backgroundError }}</span>
     </div>
@@ -125,7 +169,8 @@ function showSettings() {
       <div class="grow" v-else>{{ draft.once ? '下载' : '订阅' }}草稿尚未提交</div>
       <button @click="navigate(draft)">{{ liveScan?.reading && liveScan.draft === draft ? '查看进度' : '继续填写' }}</button>
     </div>
-    <Library v-if="visited.has('library')" v-show="route.page === 'library'" />
+    <Library v-if="visited.has('library')" v-show="route.page === 'library'"
+      v-model:channel="libraryChannel" @channels="channels = $event" />
     <Tasks v-if="visited.has('task')" v-show="route.page === 'task'" />
     <Subscriptions v-if="visited.has('sub')" v-show="route.page === 'sub'" />
     <Preferences v-if="route.page === 'settings'" :current="current" @quit="$emit('quit')" />
@@ -142,3 +187,4 @@ function showSettings() {
     </template>
   </main>
 </template>
+<style scoped src="./shell.css"></style>

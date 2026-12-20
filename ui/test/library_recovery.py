@@ -177,6 +177,7 @@ def verify_deleted_posts(page):
     page.keyboard.press("Escape")
     expect(card(2)).to_contain_text("暂时不可访问")
     fixture.screen(page, "library-deleted")
+    page.get_by_role("button", name="筛选", exact=True).click()
     page.get_by_label("按频道筛选").select_option(fixture.channel["id"])
     expect(card(4)).to_have_count(0)
     expect(remove).to_contain_text("（2）")

@@ -41,7 +41,7 @@ contents:
   - src: packaging/ubuntu/telegram-enhance.desktop
     dst: /usr/share/applications/telegram-enhance.desktop
     file_info: *readonly
-  - src: packaging/ubuntu/telegram-enhance.svg
+  - src: ui/src/mark.svg
     dst: /usr/share/icons/hicolor/scalable/apps/telegram-enhance.svg
     file_info: *readonly
   - src: LICENSE

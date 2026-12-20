@@ -79,7 +79,7 @@ onUnmounted(() => {
   <main v-if="!token || !status || closing" class="standalone" id="main" tabindex="-1">
     <div class="box pad stack startup">
       <div class="row brand">
-        <span class="logo"><Icon name="plane" /></span>Telegram 资源台
+        <img src="./mark.svg" width="36" height="36" alt="" />Telegram 资源台
       </div>
       <p role="status" v-if="closing">
         {{ stopped ? '本机服务已停止响应，可以关闭此页面。' : '正在等待后台退出…' }}
@@ -97,7 +97,7 @@ onUnmounted(() => {
     <div class="setup">
       <header>
         <div class="brand row">
-          <span class="logo"><Icon name="plane" /></span>Telegram 资源台
+          <img src="./mark.svg" width="36" height="36" alt="" />Telegram 资源台
         </div>
         <small>本机运行 · {{ status.version }}</small>
       </header>

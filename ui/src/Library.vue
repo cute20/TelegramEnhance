@@ -11,6 +11,7 @@ import {
 } from './session'
 import type { Channel, Detail, Kind, LibraryPost, Scan } from './models'
 import { bytes, mediaKinds, stamp } from './logic'
+import { displaySetting } from './appearance'
 import Icon from './Icon.vue'
 import Modal from './Modal.vue'
 import Pager from './Pager.vue'
@@ -22,6 +23,8 @@ import ImportPosts from './ImportPosts.vue'
 import ImportDrafts from './ImportDrafts.vue'
 
 const api = useWorkspaceApi()
+const chatId = defineModel<string>('channel', { required: true })
+const emit = defineEmits<{ channels: [channels: Channel[]] }>()
 provide(visibleCovers, new Map())
 interface Results {
   items: LibraryPost[]
@@ -43,15 +46,21 @@ const updateLabel = computed(() => {
   if (opened.value?.done) return '检查更新'
   return opened.value?.cursor ? '继续读取评论' : '读取评论'
 })
-const filter = ref<'all' | 'new'>('all'),
-  q = ref(''),
-  chatId = ref('')
+const filter = ref<'all' | 'new'>('all'), q = ref('')
+const searchBox = ref<HTMLInputElement>()
+const advanced = ref(false)
+const selectedChannel = computed(() => data.value?.channels.find(c => c.id === chatId.value))
+const categories = ['', 'photo', 'video', 'audio', 'document', 'other'] as const
 const selectedKind = ref<Kind | ''>('')
 const order = ref('newest')
 const galleryTop = ref<HTMLElement>()
-const grid = ref(true),
-  offset = ref(0),
-  limit = 24
+const view = displaySetting('library-view', ['grid', 'tiles', 'list'])
+const modes = { grid: '卡片', tiles: '大图', list: '列表' } as const
+function coverLabel(post: LibraryPost) {
+  const kind = cover(post)?.kind
+  return post.files === 1 && kind ? mediaKinds[kind] : post.files + ' 项'
+}
+const offset = ref(0), limit = 24
 const fileOffset = ref(0)
 const { slide, current, moving, issue, closeViewer, showFile, showCover, canMove, move } =
   useGallery(readDetail, fetchPage, limit)
@@ -100,6 +109,7 @@ async function load() {
       return
     }
     data.value = result
+    emit('channels', result.channels)
     if (!opened.value) error.value = ''
   } catch (err) {
     if (n === version) error.value = message(err)
@@ -118,7 +128,19 @@ watch([q, chatId, filter, tags, selectedKind, order], () => {
 watch([area, kindFilter], () => {
   fileOffset.value = 0
 })
-onUnmounted(() => clearTimeout(timer))
+function focusSearch(event: KeyboardEvent) {
+  if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey || event.isComposing ||
+      !searchBox.value || route.value.page !== 'library' || document.querySelector('dialog[open]') ||
+      (event.target instanceof HTMLElement && (event.target.isContentEditable || event.target.matches('input, textarea, select')))) return
+  event.preventDefault()
+  searchBox.value.focus()
+  searchBox.value.select()
+}
+document.addEventListener('keydown', focusSearch)
+onUnmounted(() => {
+  clearTimeout(timer)
+  document.removeEventListener('keydown', focusSearch)
+})
 usePoll(
   'library',
   async () => {
@@ -222,51 +244,73 @@ function act(op: 'forget' | 'seen', id: string) {
 <template>
   <section ref="galleryTop" class="collection">
     <header class="library-header">
-      <div class="row">
+      <div class="row heading">
         <h1>资源库</h1>
-        <span v-if="data?.total || clearable" class="sub">{{ data?.total ?? 0 }} 帖</span>
+        <span v-if="data?.total || clearable" class="result-count" aria-live="polite">{{ data?.total ?? 0 }} 帖</span>
       </div>
-      <div class="actions">
-        <button v-if="data?.deletedCount" class="danger" :disabled="busy" @click="forgetDeleted">
-          一键移除已删除主帖（{{ data.deletedCount }}）
-        </button>
+      <label v-if="data?.total || clearable" class="query" role="search">
+        <Icon name="search" />
+        <input ref="searchBox" type="search" aria-label="搜索收录内容" aria-keyshortcuts="/"
+          placeholder="搜索主帖、文件名、标签或频道" v-model="q" />
+        <kbd v-if="!q" aria-hidden="true">/</kbd>
+      </label>
+      <div class="actions head-actions">
         <ImportDrafts v-if="!importing" @resume="resumeImport" />
         <button v-if="data?.total || clearable" class="primary" @click="importing = true">
           <Icon name="plus" />预览频道或主帖
         </button>
       </div>
     </header>
-    <div class="library-tools" role="search" v-if="data?.total || clearable">
-      <label class="query">
-        <Icon name="search" />
-        <input type="search" aria-label="搜索收录内容" placeholder="搜索主帖、文件名、标签或频道" v-model="q" />
-      </label>
-      <select v-model="chatId" aria-label="按频道筛选" class="channels">
-        <option value="">全部频道</option>
-        <option v-for="c in data?.channels" :key="c.id" :value="c.id">{{ c.title }}</option>
-      </select>
-      <select v-model="selectedKind" aria-label="按媒体类型筛选" class="type">
-        <option value="">全部媒体</option>
-        <option v-for="(name, key) in mediaKinds" :key="key" :value="key">{{ name }}</option>
-      </select>
-      <label class="choice unseen" title="按已收录的主帖附件和评论区媒体筛选，不会联网检查更新">
-        <input type="checkbox" v-model="filter" true-value="new" false-value="all" />
-        只看有新增媒体的帖子
-      </label>
-      <label class="ordering">
-        <Icon name="sort" />
-        <select v-model="order" aria-label="排序方式">
-          <option value="newest">最新发布</option>
-          <option value="oldest">最早发布</option>
-          <option value="most">媒体最多</option>
-        </select>
-      </label>
-      <div class="views" role="group" aria-label="显示方式">
-        <button aria-label="卡片" title="大图卡片" :aria-pressed="grid" @click="grid = true"><Icon name="grid" /></button>
-        <button aria-label="列表" title="列表" :aria-pressed="!grid" @click="grid = false"><Icon name="list" /></button>
+    <div class="library-tools" v-if="data?.total || clearable">
+      <div class="tool-row">
+        <div class="categories" role="group" aria-label="筛选媒体类型">
+          <button v-for="key in categories" :key="key" :aria-pressed="selectedKind === key" @click="selectedKind = key">
+            <Icon v-if="key" :name="key" />{{ key ? mediaKinds[key] : '全部' }}
+          </button>
+        </div>
+        <label class="picker kind-picker">
+          <select v-model="selectedKind" aria-label="按媒体类型筛选">
+            <option value="">全部媒体</option>
+            <option v-for="(name, key) in mediaKinds" :key="key" :value="key">{{ name }}</option>
+          </select>
+          <Icon name="chevron" />
+        </label>
+        <button class="filter-toggle" :aria-expanded="advanced" aria-controls="library-filters"
+          @click="advanced = !advanced"><Icon name="filter" />筛选</button>
+        <label class="picker ordering">
+          <Icon name="sort" />
+          <select v-model="order" aria-label="排序方式">
+            <option value="newest">最新发布</option>
+            <option value="oldest">最早发布</option>
+            <option value="most">媒体最多</option>
+          </select>
+          <Icon name="chevron" />
+        </label>
+        <div class="views" role="group" aria-label="显示方式">
+          <button v-for="(name,key) in modes" :key="key" :aria-label="name" :title="name"
+            :aria-pressed="view === key" @click="view = key"><Icon :name="key" /></button>
+        </div>
+      </div>
+      <div class="advanced" id="library-filters" v-show="advanced">
+        <label class="channels">频道
+          <select v-model="chatId" aria-label="按频道筛选">
+            <option value="">全部频道</option>
+            <option v-for="c in data?.channels" :key="c.id" :value="c.id">{{ c.title }}</option>
+          </select>
+        </label>
+        <label class="choice unseen" title="按已收录的主帖附件和评论区媒体筛选，不会联网检查更新">
+          <input type="checkbox" v-model="filter" true-value="new" false-value="all" />
+          只看有新增媒体的帖子
+        </label>
+        <button class="link" @click="advanced = false">收起筛选</button>
       </div>
     </div>
+    <div v-if="data?.deletedCount" class="actions banner">
+      <button class="danger" :disabled="busy" @click="forgetDeleted">一键移除已删除主帖（{{ data.deletedCount }}）</button>
+    </div>
     <div v-if="clearable" class="actions banner filters" aria-label="当前筛选">
+      <button v-if="chatId && !advanced" @click="chatId = ''"><span class="ellipsis">{{ selectedChannel?.title || chatId }}</span><Icon name="x" /></button>
+      <button v-if="filter === 'new' && !advanced" @click="filter = 'all'">有新增媒体 <Icon name="x" /></button>
       <small v-if="filter === 'new' && data?.total">在帖子详情点「检查更新」后，新发现的主帖附件和评论区媒体会计入新增。标为已查看后，该帖会从此列表隐藏。</small>
       <small v-if="tags.length">同时包含</small>
       <button v-for="tag in tags" :key="tag" class="break" :aria-label="'移除标签 ' + tag" @click="toggleTag(tag)">
@@ -279,7 +323,7 @@ function act(op: 'forget' | 'seen', id: string) {
     </p>
     <div class="empty stack" v-if="!data?.items.length">
       <template v-if="data && !clearable">
-        <span class="hero"><Icon name="library" /></span>
+        <div class="empty-art" aria-hidden="true"><span><Icon name="video" /></span><span><Icon name="photo" /></span></div>
         <div>
           <h2>暂无收录的主帖</h2>
           <p>选择你管理的频道，或粘贴一条主帖链接，即可预览整个频道。</p>
@@ -297,7 +341,7 @@ function act(op: 'forget' | 'seen', id: string) {
       >
       <p v-else role="status">{{ error ? '读取未完成' : '正在读取资源库…' }}</p>
     </div>
-    <div v-else class="library" :class="{ rows: !grid }">
+    <div v-else class="library" :class="{ rows: view === 'list', enlarged: view === 'tiles' }">
       <article v-for="p in data.items" :key="p.id" class="post">
         <button class="cover" :aria-label="'预览 ' + p.title" :aria-busy="busy"
           :title="cover(p) ? '预览媒体' : '查看已收录内容'" @click="open(p, true)">
@@ -306,7 +350,8 @@ function act(op: 'forget' | 'seen', id: string) {
           <span v-else-if="p.sourceStatus === 'unavailable'" class="flag unavailable">暂时不可访问</span>
           <span v-else-if="p.unseen" class="flag">新增 {{ p.unseen }} 项媒体</span>
           <span v-if="p.files" class="media-count">
-            <Icon :name="p.files > 1 ? 'layers' : cover(p)?.kind ?? 'file'" />{{ p.files }} 项
+            <Icon :name="p.files > 1 ? 'layers' : cover(p)?.kind ?? 'file'" />
+            {{ coverLabel(p) }}
           </span>
           <span v-if="cover(p)?.kind === 'video' && p.files > 1" class="video-mark"><Icon name="video" />视频</span>
         </button>
@@ -315,7 +360,7 @@ function act(op: 'forget' | 'seen', id: string) {
             <div class="grow">
               <h3>
                 <button class="post-title" aria-label="查看详情" :aria-description="p.title" :title="p.title + ' · 查看详情'" @click="open(p)">
-                  <span class="ellipsis">{{ p.title }}</span><Icon name="right" />
+                  <span class="ellipsis">{{ p.title }}</span>
                 </button>
               </h3>
               <small class="byline">
@@ -429,80 +474,138 @@ function act(op: 'forget' | 'seen', id: string) {
 .collection {
   container: collection / inline-size;
   scroll-margin-top: 24px;
-  --scrim: rgb(12 20 34 / 78%);
+  --scrim: rgb(10 16 28 / 72%);
   --removed: #a42732;
   --unavailable: #884509;
 }
 .library-header {
+  gap: 16px;
   flex-wrap: wrap;
-  margin-bottom: 20px;
-}
-.library-header .row { align-items: baseline; }
-.library-header .actions { margin-left: auto; }
-.library-header button,
-.library-tools button,
-.library-tools select,
-.query input[type=search] {
-  min-height: 44px;
-}
-.library-tools {
-  display: grid;
-  grid-template-columns: minmax(240px, 1fr) minmax(120px, 16%) 118px max-content 137px auto;
   align-items: center;
-  gap: 10px;
-  margin-bottom: 22px;
+  margin-bottom: 24px;
 }
-.query,
-.ordering {
+.heading { margin-right: auto; }
+.result-count {
+  background: color-mix(in srgb, var(--line) 60%, transparent);
+  font-size: .8125rem;
+  font-weight: 550;
+  padding: 3px 10px;
+  border-radius: 20px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.head-actions { gap: 16px; margin-left: auto; justify-content: end; }
+.query, .picker {
   position: relative;
   display: flex;
   align-items: center;
-}
-.query svg,
-.ordering svg {
-  position: absolute;
-  left: 13px;
-  pointer-events: none;
   color: var(--muted);
 }
+.query { flex: 1 1 240px; max-width: min(48%, 660px); }
 .query input[type=search] {
-  padding-left: 42px;
-  background: var(--soft);
-  font-size: 15px;
+  padding: 0 44px;
+  min-height: 46px;
+  font-size: .90625rem;
+  border-radius: 14px;
+  border-color: var(--line);
+  background: var(--surface);
+  box-shadow: var(--shade);
 }
-.query input:focus { background: white; }
-.ordering select { padding-left: 36px; }
-.ordering svg { left: 10px; }
-.library-tools select { text-overflow: ellipsis; }
-.library-tools select,
-.query input[type=search] { border-radius: 10px; }
-.unseen { gap: 7px; min-height: 44px; padding-inline: 4px; }
-.unseen:has(:checked) { color: var(--blue); }
-.views {
-  display: flex;
-  background: var(--soft);
-  border-radius: 10px;
+.query input:focus { border-color: var(--blue); padding-right: 12px; }
+.query svg, .query kbd, .picker svg { position: absolute; pointer-events: none; }
+.query svg { left: 15px; width: 19px; height: 19px; }
+.query:focus-within svg { color: var(--blue); }
+.query:focus-within kbd { display: none; }
+.query kbd {
+  right: 12px;
+  font: 13px/22px system-ui;
+  text-align: center;
+  border-radius: 6px;
+  background: var(--canvas);
+  border: 1px solid var(--line);
+  width: 23px;
 }
-.views button {
-  width: 44px;
-  padding: 0;
+.library-tools { margin-bottom: 18px; }
+.tool-row, .categories, .views, .advanced, .channels { display: flex; align-items: center; }
+.tool-row { gap: 10px; flex-wrap: wrap; }
+.categories { margin-right: auto; gap: 4px; flex-wrap: wrap; }
+.categories button, .filter-toggle, .picker select, .views button {
   color: var(--muted);
-  border-color: transparent;
+  border: 0;
+  min-height: 44px;
   background: transparent;
+  font-size: .875rem;
+  font-weight: 540;
+  border-radius: 11px;
+  padding: 0 13px;
+  gap: 7px;
 }
-.views button:hover { color: var(--ink); }
-.library-tools [aria-pressed=true] {
+.categories button:first-child { padding-inline: 19px; }
+.categories svg { width: 17px; height: 17px; }
+.categories button:hover, .filter-toggle:hover, .picker select:hover { background: var(--surface); color: var(--ink); }
+.categories button[aria-pressed=true] {
+  color: var(--surface);
+  background: var(--ink);
+  box-shadow: var(--lift);
+  font-weight: 600;
+}
+.picker select {
+  color: var(--ink);
+  padding: 0 29px 0 11px;
+  appearance: none;
+  width: auto;
+}
+.ordering select { padding-left: 35px; }
+.picker svg:first-child { left: 10px; }
+.picker svg:last-child { width: 14px; right: 9px; stroke-width: 2.2; }
+.kind-picker { display: none; }
+.filter-toggle { color: var(--ink); }
+.filter-toggle[aria-expanded=true], .filters button:not(.link) {
   background: var(--tint);
   color: var(--blue);
 }
-.filters { margin-top: -10px; }
+.views {
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--soft) 66%, var(--line));
+  padding: 3px;
+}
+.views button { width: 44px; border-radius: 10px; padding: 0; }
+.views button:hover { color: var(--ink); }
+.views [aria-pressed=true] { background: var(--surface); box-shadow: var(--lift); color: var(--blue); }
+.advanced {
+  flex-wrap: wrap;
+  gap: 10px 24px;
+  margin-top: 14px;
+  padding: 12px 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--rad);
+  background: var(--surface);
+  box-shadow: var(--shade);
+}
+.channels { gap: 12px; white-space: nowrap; max-width: 100%; }
+.channels select { width: 240px; min-width: 0; text-overflow: ellipsis; }
+.advanced .link { margin-left: auto; }
+.unseen { min-height: 44px; font-size: .875rem; }
+.unseen:has(:checked) { color: var(--blue); }
+.filters { margin-top: -8px; }
+.filters button:not(.link) { max-width: 100%; border: 0; white-space: normal; }
+.filters svg { width: 15px; }
 .library, .media-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 264px), 1fr));
-  align-items: start;
-  gap: 24px 20px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 266px), 1fr));
+  gap: 22px 20px;
 }
-.post { min-width: 0; }
+.library.enlarged { grid-template-columns: repeat(auto-fill, minmax(min(100%, 390px), 1fr)); }
+.enlarged .cover { aspect-ratio: 4 / 3; }
+.post {
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border-radius: var(--rad);
+  box-shadow: var(--shade), 0 0 0 1px color-mix(in srgb, var(--line) 70%, transparent);
+  transition: box-shadow var(--quick);
+}
+.post:hover, .post:focus-within { box-shadow: var(--lift), 0 0 0 1px var(--control-line); }
 .cover {
   position: relative;
   display: block;
@@ -511,7 +614,7 @@ function act(op: 'forget' | 'seen', id: string) {
   aspect-ratio: 3 / 2;
   border: 0;
   overflow: hidden;
-  border-radius: 13px;
+  border-radius: var(--rad) var(--rad) 0 0;
   background: var(--soft);
   color: white;
   cursor: zoom-in;
@@ -522,170 +625,189 @@ function act(op: 'forget' | 'seen', id: string) {
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  box-shadow: inset 0 0 0 1px rgb(23 38 67 / 8%);
+  box-shadow: inset 0 0 0 1px rgb(21 34 57 / 7%);
   pointer-events: none;
-  transition: box-shadow 160ms ease-out;
 }
-.cover:hover::after { box-shadow: inset 0 0 0 2px var(--blue); }
-.cover:active::after { background: rgb(23 38 67 / 10%); }
+@media (prefers-reduced-motion: no-preference) and (hover:hover) {
+  .cover :deep(img) { transition: transform .28s ease-out; }
+  .cover:hover :deep(img) { transform: scale(1.035); }
+}
 .flag, .media-count, .video-mark {
   position: absolute;
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
   line-height: 1.4;
   padding: 5px 9px;
   border-radius: 8px;
   background: var(--scrim);
   color: white;
+  backdrop-filter: blur(9px);
 }
-.flag { top: 12px; left: 12px; background: var(--blue); }
+.flag { top: 12px; left: 12px; background: var(--primary); }
 .flag.removed { background: var(--removed); }
 .flag.unavailable { background: var(--unavailable); }
 .media-count { right: 12px; bottom: 12px; }
 .video-mark { bottom: 12px; left: 12px; }
-.cover svg { width: 16px; height: 16px; }
-.caption {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 6px;
-}
+.cover svg { width: 15px; height: 15px; }
+.post-info { padding: 8px 14px 14px 16px; }
+.caption { display: flex; align-items: center; gap: 8px; }
 .post-title {
   display: flex;
   width: 100%;
   min-height: 40px;
   justify-content: flex-start;
-  gap: 4px;
   padding: 0;
-  font-size: 16px;
+  font-size: 1rem;
   font-weight: 650;
   border: 0;
   background: none;
 }
-.post-title svg { color: var(--muted); width: 16px; }
+.post-title:hover { color: var(--blue); }
+.caption :deep(.telegram-link) {
+  color: var(--blue);
+  background: var(--tint);
+  border: 5px solid var(--surface);
+}
+.caption :deep(.telegram-link:hover) { color: var(--on-primary); background: var(--primary); }
+.caption :deep(.telegram-link svg) { width: 18px; height: 18px; }
 .byline {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
+  font-size: .8125rem;
 }
 .byline span:last-child { flex: none; }
-.byline span:last-child::before { content: '·'; margin-right: 8px; }
+.byline span:last-child::before { content: '·'; margin-right: 7px; }
 .post-tags {
   display: flex;
   flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
   align-items: center;
-  column-gap: 12px;
-  font-size: 13px;
+  font-size: .8125rem;
 }
-.post-tags .link {
+.post-tags .link, .post-tags summary {
   white-space: normal;
   max-width: 100%;
   font-size: inherit;
   font-weight: 500;
+  min-height: 26px;
+  padding: 3px 9px;
+  border-radius: 7px;
+  color: var(--muted);
+  background: var(--canvas);
+  border: 0;
 }
-.post-tags [aria-pressed=true] { text-decoration: underline; }
-.post-tags summary { display: list-item; color: var(--muted); }
-.library.rows { grid-template-columns: 1fr; gap: 0; }
+.post-tags .link:hover, .post-tags [aria-pressed=true] {
+  background: var(--tint);
+  color: var(--blue);
+  text-decoration: none;
+}
+.post-tags [aria-pressed=true] { box-shadow: inset 0 0 0 1px var(--blue); }
+.post-tags summary { display: list-item; }
+.post-tags details[open] .actions { margin-top: 6px; }
+.library.rows { grid-template-columns: 1fr; gap: 12px; }
 .rows .post {
   display: grid;
-  grid-template-columns: clamp(160px, 20%, 220px) minmax(0, 1fr);
-  gap: 20px;
+  grid-template-columns: clamp(160px, 17%, 220px) minmax(0, 1fr);
   align-items: center;
-  padding: 14px 0;
-  border-bottom: 1px solid var(--line);
+  padding: 10px;
+  border-radius: 14px;
 }
-.rows .post:first-child { padding-top: 0; }
-.rows .caption { margin-top: 0; }
+.rows .cover { border-radius: 10px; }
+.rows .post-info { padding: 4px 8px 4px 18px; }
 .library-detail.wide { width: min(1080px, 94vw); }
-.media-grid { gap: 20px 16px; }
+.media-grid { gap: 20px 16px; align-items: start; }
 .media-row.line { padding: 0; border: 0; margin: 0; }
 .file-title { display: block; }
 .media-row .caption { margin-top: 8px; }
-.media-row .cover { border-radius: 10px; }
+.media-row .cover { border-radius: 12px; }
 .library-detail :deep(.pad) { padding-block: 16px; gap: 14px; }
 .library-detail :deep(button) { min-height: 44px; }
 .library-detail :deep(header button) { min-width: 44px; }
 .library-detail :deep(header) { padding-block: 10px; }
 .library-detail :deep(.pad > details > summary) { line-height: 44px; }
-@container collection (max-width: 960px) {
-  .library-tools {
-    grid-template-columns: minmax(0, 1fr) minmax(0, .85fr) max-content 137px;
-    grid-template-areas: 'query query query views' 'channels type unseen sort';
-  }
-  .query { grid-area: query; }
-  .views { grid-area: views; justify-self: end; }
-  .channels { grid-area: channels; }
-  .type { grid-area: type; }
-  .unseen { grid-area: unseen; }
-  .ordering { grid-area: sort; }
+.empty { justify-items: center; }
+.empty h2 { color: var(--ink); margin-bottom: 6px; }
+.empty p { max-width: 38em; }
+.empty-art {
+  position: relative;
+  height: 92px;
+  width: 144px;
+  margin-bottom: 10px;
 }
-@container collection (max-width: 600px) {
-  .library-header { gap: 10px; margin-bottom: 14px; }
-  .library-header h1 { font-size: 23px; }
+.empty-art span {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  inset: 8px 40px 8px 0;
+  background: var(--soft);
+  color: var(--muted);
+  border: 4px solid var(--surface);
+  border-radius: 16px;
+  box-shadow: var(--lift);
+  transform: rotate(-11deg);
+}
+.empty-art span:last-child {
+  inset: 14px 0 0 40px;
+  background: var(--tint);
+  color: var(--blue);
+  transform: rotate(9deg);
+}
+.empty-art svg { width: 34px; height: 34px; }
+.post-body { color: var(--ink); line-height: 1.7; }
+.media-filters, .post-actions { flex-wrap: wrap; }
+.post-actions { gap: 8px; }
+.post-actions .grow { flex-basis: 240px; }
+.post-actions .actions { gap: 16px; }
+@container collection (max-width: 925px) {
+  .categories button { padding-inline: 11px; }
+  .categories svg { display: none; }
+}
+@container collection (max-width: 780px) {
+  .categories { display: none; }
+  .kind-picker { display: flex; margin-right: auto; }
+  .picker select, .filter-toggle { background: var(--surface); box-shadow: 0 0 0 1px var(--line); }
+  .library-header { gap: 12px; margin-bottom: 14px; }
+  .query { order: 3; flex: 1 0 100%; max-width: none; }
+  .library-tools { margin-bottom: 16px; }
+  .head-actions { gap: 6px; }
+}
+@container collection (max-width: 575px) {
   .library-header .primary { padding-inline: 12px; }
-  .library-header .actions { justify-content: flex-end; }
-  .library-tools {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    grid-template-areas: 'query query' 'channels type' 'sort unseen';
-    gap: 8px;
-    margin-bottom: 16px;
-  }
-  .library-tools .query { margin-right: 96px; }
-  .library-tools .views { grid-area: query; }
-  .library-tools .unseen { padding: 0; justify-self: end; }
-  .ordering select { padding-left: 12px; }
-  .ordering svg { display: none; }
-  .library { gap: 20px; }
-  .rows .post { grid-template-columns: 35% minmax(0, 1fr); gap: 10px; }
+  .tool-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+  .kind-picker { margin-right: 0; }
+  .picker select { width: 100%; text-overflow: ellipsis; }
+  .ordering { grid-area: 2 / 1; }
+  .advanced { gap: 6px; padding: 12px; }
+  .channels { width: 100%; }
+  .channels select { flex: 1; }
+  .library { gap: 18px; }
+  .enlarged .cover { aspect-ratio: 1; }
+  .rows .post { grid-template-columns: 33% minmax(0, 1fr); }
+  .rows .post-info { padding: 0 0 0 10px; }
   .rows .cover { aspect-ratio: 1; }
   .rows .video-mark { display: none; }
   .rows .flag, .rows .media-count { padding: 3px 5px; font-size: 12px; }
-  .rows .flag { top: 6px; left: 5px; }
+  .rows .flag { top: 6px; left: 5px; max-width: calc(100% - 10px); white-space: normal; }
   .rows .media-count { bottom: 6px; right: 6px; }
   .rows .byline { display: block; }
   .rows .byline span { display: block; }
   .rows .byline span:last-child::before { content: none; }
   .rows .cover :deep(.placeholder span) { display: none; }
 }
-@container collection (max-width: 370px) {
-  .library-tools {
-    grid-template-areas: 'query query' 'channels type' 'sort views' 'unseen unseen';
-  }
-  .library-tools .query { margin-right: 0; }
-  .library-tools .views { grid-area: views; }
-  .library-tools .unseen { justify-self: start; }
-}
-@container collection (max-width: 330px) {
-  .library-header .sub { display: none; }
+@container collection (max-width: 346px) {
+  .result-count { display: none; }
+  .ordering select { padding-left: 10px; }
+  .ordering svg:first-child { display: none; }
+  .query kbd { display: none; }
+  .query input[type=search] { padding-right: 8px; }
 }
 @media (pointer: coarse) {
   .post-title, .post-tags .link, .post-tags summary { min-height: 44px; }
+  .query kbd { display: none; }
 }
-@media (prefers-reduced-motion: reduce) {
-  .collection * { transition: none; }
-  .cover::after { transition: none; }
-}
-.empty h2 {
-  color: var(--ink);
-  margin-bottom: 6px;
-}
-.collect {
-  justify-self: center;
-}
-.post-body {
-  color: var(--ink);
-  line-height: 1.7;
-}
-.media-filters {
-  flex-wrap: wrap;
-}
-.post-actions {
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.post-actions .grow { flex-basis: 240px; }
-.post-actions .actions { gap: 16px; }
 </style>

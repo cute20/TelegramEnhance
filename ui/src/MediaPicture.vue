@@ -76,7 +76,7 @@ watch(
 </script>
 
 <template>
-  <span ref="frame" class="picture" :class="{ large, loading }" :aria-busy="loading">
+  <span ref="frame" class="picture" :class="{ large, loading }" :data-kind="media?.kind" :aria-busy="loading">
     <img v-if="url" :src="url" :alt="media?.name" decoding="async" draggable="false"
       @error="url = ''; failed = true" />
     <span v-else class="placeholder">
@@ -122,6 +122,21 @@ watch(
   width: 36px;
   height: 36px;
   stroke-width: 1.45;
+}
+.picture:not(.large) {
+  --accent: var(--blue);
+  background: linear-gradient(135deg, var(--soft), color-mix(in srgb, var(--accent) 9%, var(--surface)));
+}
+.picture:not(.large)[data-kind=audio] { --accent: var(--violet); }
+.picture:not(.large)[data-kind=document] { --accent: var(--green); }
+.picture:not(.large) .placeholder svg {
+  width: 54px;
+  height: 54px;
+  color: var(--accent);
+  padding: 12px;
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow: var(--shade);
 }
 .loading .placeholder {
   opacity: .7;

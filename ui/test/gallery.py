@@ -43,6 +43,53 @@ def samples(page):
     }""")
 
 
+def verify_preferences(page, first):
+    button = lambda name: page.get_by_role("button", name=name, exact=True)
+    root = page.locator("html")
+    sidebar = page.locator("#sidebar")
+    expect(root).to_have_attribute("data-theme", "light")
+    expect(button("卡片")).to_have_attribute("aria-pressed", "true")
+    normal_width = first.bounding_box()["width"]
+    expanded_width = sidebar.bounding_box()["width"]
+    button("列表").click()
+    expect(button("列表")).to_have_attribute("aria-pressed", "true")
+    button("大图").click()
+    expect(button("大图")).to_have_attribute("aria-pressed", "true")
+    assert first.bounding_box()["width"] > normal_width
+
+    button("切换到深色模式").click()
+    expect(root).to_have_attribute("data-theme", "dark")
+    button("收起侧栏").click()
+    expect(button("展开侧栏")).to_be_visible()
+    assert sidebar.bounding_box()["width"] < expanded_width
+    page.reload()
+    expect(button("展开侧栏")).to_be_visible()
+    expect(button("资源库")).to_have_attribute("aria-current", "page")
+    expect(button("下载任务")).to_be_visible()
+    expect(root).to_have_attribute("data-theme", "dark")
+    expect(button("大图")).to_have_attribute("aria-pressed", "true")
+    assert sidebar.bounding_box()["width"] < expanded_width
+    button("展开侧栏").click()
+    expect(button("收起侧栏")).to_be_visible()
+    expect(first.locator("img").first).to_be_visible()
+    assert first.bounding_box()["width"] > normal_width
+    fixture.screen(page, "gallery-dark")
+
+    # Exercise the narrow layouts with the user's larger text preference.
+    root.evaluate("el => el.style.fontSize = '200%'")
+    for width, height in [(375, 812), (844, 390)]:
+        page.set_viewport_size(dict(width=width, height=height))
+        expect(first).to_be_visible()
+        assert root.evaluate("el => el.scrollWidth <= window.innerWidth"), (width, height)
+    root.evaluate("el => el.style.removeProperty('font-size')")
+    page.set_viewport_size(dict(width=1366, height=800))
+    button("切换到浅色模式").click()
+    button("卡片").click()
+    expect(root).to_have_attribute("data-theme", "light")
+    expect(button("卡片")).to_have_attribute("aria-pressed", "true")
+    assert abs(first.bounding_box()["width"] - normal_width) < 1
+
+
 def verify(page):
     images = samples(page)
     fixture.channel["id"] = "-1000000123456"
@@ -123,11 +170,25 @@ def verify(page):
     for width, height in [(320, 690), (375, 812), (844, 390), (1024, 768), (1536, 860)]:
         page.set_viewport_size(dict(width=width, height=height))
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-        for control in page.locator(".library-tools button, .library-tools select").all():
+        page.get_by_role("button", name="筛选", exact=True).click()
+        for control in page.locator(".library-tools button:visible, .library-tools select:visible").all():
             box = control.bounding_box()
             assert box["height"] >= 44 and box["width"] >= 44, (width, box)
         assert page.locator(".unseen").evaluate("el => el.scrollWidth <= el.clientWidth")
+        page.get_by_role("button", name="收起筛选", exact=True).click()
     page.set_viewport_size(dict(width=1366, height=800))
+    verify_preferences(page, first)
+
+    shortcut = page.get_by_role("button", name="筛选频道 " + fixture.channel["title"])
+    with page.expect_request(lambda req: req.url.endswith("/api") and
+                             req.post_data_json.get("action") == "library" and
+                             req.post_data_json.get("chatId") == fixture.channel["id"]):
+        shortcut.click()
+    expect(shortcut).to_have_attribute("aria-pressed", "true")
+    shortcut.click()
+    expect(shortcut).to_have_attribute("aria-pressed", "false")
+    page.keyboard.press("/")
+    expect(page.get_by_label("搜索收录内容")).to_be_focused()
 
     first.click()
     viewer = page.get_by_role("dialog").last
@@ -166,6 +227,7 @@ def verify(page):
     # The control filters existing posts locally. Opening one doesn't clear
     # its badge, and marking the post affects neither Telegram nor downloads.
     new_media = page.get_by_role("checkbox", name="只看有新增媒体的帖子")
+    page.get_by_role("button", name="筛选", exact=True).click()
     expect(new_media).not_to_be_checked()
     new_media.check()
     expect(cards).to_have_count(1)
@@ -185,7 +247,7 @@ def verify(page):
     sort = page.get_by_label("排序方式", exact=True)
     sort.select_option("oldest")
     expect(cards.first).to_contain_text(names[-1])
-    page.get_by_label("按媒体类型筛选", exact=True).select_option("video")
+    page.get_by_role("button", name="视频", exact=True).click()
     expect(cards).to_have_count(2)
     search = page.get_by_label("搜索收录内容", exact=True)
     search.fill("远行记录")

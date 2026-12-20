@@ -166,7 +166,7 @@ onBeforeUnmount(() => dialog.value?.close())
   padding: 0 16px;
   border-radius: 10px;
   color: white;
-  background: var(--blue);
+  background: var(--primary);
 }
 @media (max-width: 570px) {
   .viewer-bar { padding: 10px 12px; gap: 8px; }
