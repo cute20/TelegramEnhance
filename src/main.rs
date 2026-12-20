@@ -1,3 +1,8 @@
+#![cfg_attr(
+    all(windows, not(debug_assertions), not(test)),
+    windows_subsystem = "windows"
+)]
+
 mod app;
 mod bot_recovery;
 #[cfg(test)]
@@ -106,37 +111,73 @@ fn open(url: &str) -> Result<()> {
         .spawn()?;
     Ok(())
 }
+fn main() -> Result<()> {
+    let headless = std::env::args_os().skip(1).any(|arg| arg == "--no-browser");
+    let result = run(headless);
+    #[cfg(all(windows, not(debug_assertions)))]
+    if let Err(error) = &result
+        && !headless
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+        let message: Vec<_> = format!("资源台无法运行。\n\n{error}\0")
+            .encode_utf16()
+            .collect();
+        // Both UTF-16 strings are terminated and live for the complete call.
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                message.as_ptr(),
+                windows_sys::w!("Telegram 资源台"),
+                MB_ICONERROR | MB_OK,
+            );
+        }
+    }
+    result
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn run(headless: bool) -> Result<()> {
     let exe = std::env::current_exe()?;
     let base = exe.parent().context("应用目录不可用")?;
-    let portable = base.join("ui/index.html").exists();
     let work = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let ui = if portable {
-        base.join("ui")
+    // A release missing its assets must never open the build machine's profile.
+    let development = exe.file_stem().is_some_and(|s| s == env!("CARGO_BIN_NAME"))
+        && base.starts_with(work.join("target"));
+    let (ui, native, profile) = if development {
+        (
+            work.join("ui/dist"),
+            work.join("native/tdjson.dll"),
+            work.join("local"),
+        )
     } else {
-        work.join("ui/dist")
+        (
+            base.join("ui"),
+            base.join("tdjson.dll"),
+            base.parent().unwrap_or(base).join("local"),
+        )
     };
-    let native = if portable {
-        base.join("tdjson.dll")
+    if development {
+        ensure!(
+            ui.join("index.html").is_file(),
+            "请先在项目根目录运行 pnpm.cmd --dir ui build"
+        );
     } else {
-        work.join("native/tdjson.dll")
+        ensure!(
+            ui.join("index.html").is_file() && ui.join("assets").is_dir(),
+            "找不到完整的 ui 文件夹。请保留发布目录中的程序、tdjson.dll 和 ui，再重新打开。"
+        );
+    }
+    let mut args = std::env::args_os().skip(1);
+    let root = if args.any(|a| a == "--home") {
+        PathBuf::from(
+            args.next()
+                .filter(|p| !p.is_empty() && p != "--no-browser")
+                .context("请在 --home 后指定数据目录。")?,
+        )
+    } else {
+        profile
     };
-    let args = std::env::args().collect::<Vec<_>>();
-    let headless = args.iter().any(|a| a == "--no-browser");
-    let root = args
-        .windows(2)
-        .find(|pair| pair[0] == "--home")
-        .map(|p| PathBuf::from(&p[1]))
-        .unwrap_or_else(|| {
-            if portable {
-                base.parent().unwrap_or(base).join("local")
-            } else {
-                work.join("local")
-            }
-        });
-    ensure!(ui.join("index.html").is_file(), "请先构建下载版前端");
-    fs::create_dir_all(&root)?;
+    fs::create_dir_all(&root).context("无法创建本机数据目录，请检查目录权限。")?;
     let root = root.canonicalize()?;
     let lock = fs::OpenOptions::new()
         .create(true)

@@ -1,6 +1,6 @@
 [package]
 name = "telegram-enhance"
-version = "2.2.0"
+version = "2.2.1"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
@@ -23,7 +23,7 @@ tokio = { version="1", features=["full"] }
 tower-http = { version="0.6", features=["fs"] }
 url = "2"
 uuid = { version="1", features=["v4"] }
-windows-sys = { version="0.61", features=["Win32_Foundation","Win32_Security_Cryptography","Win32_System_Memory","Win32_System_Registry","Win32_Storage_FileSystem","Win32_System_Threading"] }
+windows-sys = { version="0.61", features=["Win32_Foundation","Win32_Security_Cryptography","Win32_System_Registry","Win32_Storage_FileSystem","Win32_UI_WindowsAndMessaging"] }
 
 tempfile = "3"
 

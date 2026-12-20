@@ -6,6 +6,7 @@ from urllib.request import Request, ProxyHandler, build_opener
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -13,10 +14,7 @@ import time
 from playwright.sync_api import sync_playwright
 
 BASE = Path(__file__).resolve().parents[1]
-MARK = BASE / '.package'
-PACKAGE = MARK.read_text(encoding='ascii').strip() if MARK.is_file() else 'out'
-assert PACKAGE in ('out', 'out-next')
-EXE = BASE / PACKAGE / 'TelegramEnhance.exe'
+EXE = BASE / 'out' / 'TelegramEnhance.exe'
 VERSION = re.search(r'(?m)^version = "([^"]+)"', (BASE / 'Cargo.toml').read_text(encoding='utf8'))[1]
 HTTP = build_opener(ProxyHandler({}))
 
@@ -49,46 +47,10 @@ def check_browser(url):
         browser.close()
 
 
-def check_launcher(root):
-    marker = root / 'runtime.json'
-    assert not root.exists()
-    subprocess.run(
-        ['cmd.exe', '/d', '/c', 'start.cmd', '-NoBrowser', '-DataDirectory', str(root)],
-        cwd=BASE,
-        check=True, timeout=15, creationflags=subprocess.CREATE_NO_WINDOW,
-    )
-    for _ in range(120):
-        try:
-            parsed = urlsplit(json.loads(marker.read_bytes())['url'])
-            break
-        except (ValueError, OSError):
-            time.sleep(.1)
-    else:
-        raise RuntimeError('launcher did not start the isolated service')
-    assert parsed.hostname == '127.0.0.1' and parsed.scheme == 'http'
-    token = parse_qs(parsed.fragment)['token'][0]
-    base = 'http://' + parsed.netloc
-
-    def send(action):
-        headers = {'X-Session': token, 'Content-Type': 'application/json', 'Origin': base}
-        req = Request(base + '/api', json.dumps({'action': action}).encode(), headers)
-        with HTTP.open(req, timeout=5) as res:
-            return json.load(res)
-
-    try:
-        status = send('status')
-        assert status['version'] == VERSION and status['nativeLoaded'] and not status['authorized']
-    finally:
-        send('quit')
-        for _ in range(150):
-            if not marker.exists():
-                break
-            time.sleep(.1)
-        assert not marker.exists(), 'launcher service did not exit'
-
-
-def check(root, browser):
-    args = [str(EXE), '--no-browser', '--home', str(root)]
+def check(root, browser, exe=EXE, default_home=False):
+    args = [str(exe), '--no-browser']
+    if not default_home:
+        args.extend(['--home', str(root)])
     marker = root / 'runtime.json'
     flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
     proc = subprocess.Popen(args, creationflags=flags)
@@ -144,9 +106,33 @@ def check(root, browser):
             proc.wait()
 
 
+def check_portable(parent):
+    # Verify the Windows GUI subsystem even when the test runner itself
+    # suppresses console windows. The subsystem is in the PE optional header.
+    with EXE.open('rb') as f:
+        f.seek(0x3c)
+        f.seek(int.from_bytes(f.read(4), 'little'))
+        assert f.read(4) == b'PE\0\0'
+        f.seek(20 + 68, 1)
+        assert int.from_bytes(f.read(2), 'little') == 2, 'packaged app opens a console'
+
+    folder = parent / '发布 包'
+    folder.mkdir()
+    exe = folder / EXE.name
+    shutil.copyfile(EXE, exe)
+    # A missing UI must fail before touching this or the developer's profile.
+    empty_home = parent / 'missing-ui'
+    result = subprocess.run([str(exe), '--no-browser', '--home', str(empty_home)],
+                            cwd=parent, timeout=8, capture_output=True)
+    assert result.returncode != 0 and not empty_home.exists()
+    shutil.copyfile(EXE.parent / 'tdjson.dll', folder / 'tdjson.dll')
+    shutil.copytree(EXE.parent / 'ui', folder / 'ui')
+    check(parent / 'local', True, exe, default_home=True)
+
+
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='telegram-enhance-') as tmp:
-        check_launcher(Path(tmp) / '启动 测试')
+        check_portable(Path(tmp))
         root = Path(tmp) / '空白 工作区'
-        assert check(root, True) != check(root, False)
-    print(f'PASS: {PACKAGE} {VERSION}, launcher, native library, local access controls, Chrome, single instance, quit and restart')
+        assert check(root, False) != check(root, False)
+    print(f'PASS: {VERSION}, direct GUI executable, portable assets, native library, Chrome, single instance and restart')

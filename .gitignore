@@ -6,13 +6,11 @@
 /ui/dist/
 /ui/*.tsbuildinfo
 /out/
-/out-next/
-/.package
 *.redb
 *.redb-*
 *.dpapi
 
-# Local data and build history
+# Ignore any local data left over from older releases
 .runtime/
 data/
 /.data-migration-*/
