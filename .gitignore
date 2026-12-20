@@ -1,6 +1,18 @@
-target/
-frontend/node_modules/
-frontend/dist/
+# Rust, packaged app, native dependencies and local accounts
+/target/
+/native/
+/local/
+/ui/node_modules/
+/ui/dist/
+/ui/*.tsbuildinfo
+/out/
+/out-next/
+/.package
+*.redb
+*.redb-*
+*.dpapi
+
+# Local data and build history
 .runtime/
 data/
 /.data-migration-*/

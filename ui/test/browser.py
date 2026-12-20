@@ -1,0 +1,365 @@
+"""Offline production-build smoke test. No server or Telegram account is used."""
+import os
+import tempfile
+from pathlib import Path
+from time import time
+from urllib.parse import urlparse
+
+from playwright.sync_api import sync_playwright
+
+DIST = Path(__file__).resolve().parents[1] / "dist"
+CHROME = Path("C:/Program Files/Google/Chrome/Application/chrome.exe")
+ORIGIN = "http://127.0.0.1:63213"
+TOKEN = "test-session"
+now = int(time())
+prefs = dict(dir=r"D:\Downloads", dup="skip", parallel=3, reserveMb=1024, cacheMb=512)
+status = dict(
+    stage="DISCONNECTED", nativeLoaded=True, nativeVersion="1", apiId=None, hasApiHash=False,
+    accountId=None, generation=0, authorized=False, online=False, displayName=None,
+    proxy=dict(type="SYSTEM", host="", port=0, username="", hasPassword=False),
+    prefs=prefs, version="2.0", summary=dict(active=0, attention=0)
+)
+channel = dict(id="-100123456", title="自然摄影 · 合集", managed=True)
+
+
+def media(n, zone="main"):
+    return dict(id=f"{zone}-{n}", chatId=channel["id"], messageId=str(n << 20), fileId=n,
+                uniqueId=str(n), remoteId=str(n), size=n * 1048576, kind="video", date=now,
+                name=f"山间日出-{n}.mp4", thumbnail=False, zone=zone)
+
+
+def post(n):
+    return dict(id=str(n), chatId=channel["id"], channelTitle=channel["title"], messageId=str(n << 20),
+                title=f"日出与云海 · 第 {n} 辑", text="山间日出 #风光", main=[media(n)], date=now,
+                managed=True, complete=True, unseen=0, saved=0, files=1, done=False)
+
+
+calls, rules, tasks, scans, library, errors = [], [], [], {}, [], []
+bulk, failed, lose_response = False, True, True
+scan_case = ""
+
+
+def handle(v):
+    global bulk, failed
+    action = v["action"]
+    calls.append(v)
+    if action == "status":
+        return status
+    if action == "config":
+        status.update(apiId=v["apiId"], hasApiHash=True, proxy=v["proxy"])
+        return status
+    if action == "connect":
+        status.update(stage="WAIT_PHONE")
+        return status
+    if action == "auth":
+        if v["kind"] == "phone":
+            status.update(stage="WAIT_CODE")
+        elif v["kind"] == "code":
+            status.update(stage="READY", authorized=True, online=True, accountId="234567",
+                          generation=1, displayName="桌面测试")
+        return status
+    if action == "testProxy":
+        return dict(level="INFO", message="使用直连", milliseconds=None)
+    if action == "diagnostics":
+        return dict(version="2.0", nativeLoaded=True, root="D:/Test", cacheBytes=0, freeBytes=1000000)
+    assert v["accountId"] == status["accountId"] and v["generation"] == status["generation"]
+    if action == "library":
+        return dict(items=library, total=len(library), channels=[channel] if library else [])
+    if action == "libraryPost":
+        return dict(post(1), media=[dict(media(1), local="none")], cursor=None)
+    if action == "import":
+        invalid = []
+        for p in v["posts"]:
+            if failed and p["id"] == "2":
+                invalid.append(dict(id="2", reason="该帖暂时不可读"))
+                failed = False
+            else:
+                library.append(p)
+        return dict(added=len(v["posts"]) - len(invalid), failed=invalid)
+    if action == "rules":
+        return dict(items=rules)
+    if action == "checkDir":
+        return dict(freeBytes=1024**3, exists=True, nonEmpty=False)
+    if action == "saveRule":
+        f = v["rule"]
+        rule = dict(f, id="r", revision=f["revision"]+1, name=f["name"] or channel["title"],
+                    chatId=channel["id"], channelTitle=channel["title"], state="watching",
+                    saved=2, skipped=1, bytes=5242880, review=0, checked=4, nextAt=now+300,
+                    lastAt=now, issue="", latest=None)
+        rules[:] = [rule]
+        return rule
+    if action == "scans":
+        return dict(items=list(scans.values()))
+    if action == "saveScan":
+        scans[v["id"]] = dict(v, updated=now)
+        return dict(ok=True, paused=v["state"] == "paused")
+    if action == "forgetScan":
+        scans.pop(v["id"], None)
+        return dict(ok=True)
+    if action == "channels":
+        return dict(items=[channel], partial=False)
+    if action == "resolve":
+        if scan_case == "different-channel":
+            return dict(channel, id="-100000001")
+        return channel
+    if action == "history":
+        return dict(channel=channel, items=[post(1), post(2)], cursor=None, done=True)
+    if action == "post":
+        return post(1)
+    if action == "comments":
+        if scan_case:
+            base = dict(hasDiscussion=True, threadId="12", threadChatId="-100000012")
+            if v.get("cursor"):
+                assert v["cursor"] == "older"
+                return dict(base, items=[media(4, "comment")], cursor=None, done=True, tailMessageId="4")
+            items = [media(6, "comment"), media(5, "comment")]
+            if scan_case == "changed":
+                items[1]["uniqueId"] = "edited-5"
+                items.insert(0, media(7, "comment"))
+            return dict(base, items=items, cursor="older", done=False, tailMessageId="5")
+        return dict(items=[media(3, "comment")], cursor=None, done=True, hasDiscussion=True)
+    if action == "bot":
+        return dict(items=[media(4, "bot")], title="样例机器人", botId="12345",
+                    token="bot-session", hasNext=False, waiting=False, waitSeconds=0)
+    if action == "create":
+        files = [dict(f, state="running", bytes=0, issue="") for f in v["media"]]
+        bot = files[0]["zone"] == "bot"
+        task = dict(id=str(len(tasks)+1), title=v["title"], source=v["source"], ruleId=None,
+                    dir=v["dir"], dup=v["dup"], state="attention" if bot else "running",
+                    count=len(files), saved=0, skipped=0, bytes=512, totalBytes=sum(f["size"] for f in files),
+                    speed=1024, nextAt=0, created=now, updated=now, bot=bot, needsEntry=bot,
+                    ruleHeld=False, hasEntry=False, issue="原文件已失效" if bot else "",
+                    files=files, totalFiles=len(files), operationId=v["operationId"])
+        tasks.append(task)
+        return task
+    if action == "lookup":
+        return dict(task=next(t for t in tasks if t["operationId"] == v["operationId"]))
+    if action == "tasks":
+        counts = dict(all=len(tasks), active=1, waiting=0, attention=0, paused=0, completed=0)
+        return dict(items=tasks, total=len(tasks), counts=counts, canRestore=bulk)
+    if action == "task":
+        return next(t for t in tasks if t["id"] == v["id"])
+    if action == "taskAction" and v["op"] == "repair":
+        tasks[-1]["hasEntry"] = True
+        return dict(ok=True)
+    if action == "pauseScope":
+        return dict(token="scope", tasks=1, rules=1, scans=0)
+    if action in ["pauseAll", "restoreAll"]:
+        if action == "pauseAll":
+            assert v["token"] == "scope"
+        bulk = action == "pauseAll"
+        return dict(applied=2, unchanged=0)
+    raise AssertionError(action)
+
+
+def intercept(route):
+    global lose_response
+    req = route.request
+    try:
+        assert req.url.startswith(ORIGIN + "/")
+        path = urlparse(req.url).path
+        if path == "/api":
+            assert req.method == "POST" and req.headers["x-session"] == TOKEN
+            body = req.post_data_json
+            result = handle(body)
+            if lose_response and body["action"] == "create":
+                lose_response = False
+                return route.abort()
+            return route.fulfill(json=result)
+        asset = DIST / (path[1:] or "index.html")
+        assert asset.resolve().is_relative_to(DIST)
+        return route.fulfill(path=asset)
+    except Exception as e:
+        errors.append(repr(e))
+        return route.abort()
+
+
+def screen(page, name):
+    for width in [1366, 390, 320]:
+        page.set_viewport_size(dict(width=width, height=800))
+        page.wait_for_timeout(60)
+        overflow = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
+        assert overflow <= 1, (name, width, overflow)
+        if os.getenv("DESK_SCREENSHOTS") and width != 320:
+            page.screenshot(path=Path(tempfile.gettempdir()) / f"te-v2-{name}-{width}.png")
+    page.set_viewport_size(dict(width=1366, height=800))
+
+
+def flows(page):
+    page.set_default_timeout(4000)
+    page.route("**/*", intercept)
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    button = lambda text: page.get_by_role("button", name=text, exact=True)
+    click = lambda text: button(text).first.click()
+    page.goto(ORIGIN)
+    page.get_by_text("当前标签页没有本机访问凭证", exact=False).wait_for()
+    assert not calls
+    page.goto(ORIGIN + "/index.html#token=" + TOKEN)
+    page.get_by_label("API ID").wait_for()
+    assert "#" not in page.url
+    screen(page, "login")
+    page.get_by_label("API ID").fill("1234")
+    page.get_by_label("API Hash").fill("0" * 32)
+    click("下一步")
+    page.get_by_label("联网方式").select_option("DIRECT")
+    click("测试连接")
+    page.get_by_text("使用直连", exact=False).wait_for()
+    click("保存并连接")
+    page.get_by_label("手机号码").fill("+10000000")
+    click("获取验证码")
+    page.get_by_label("Telegram 验证码").fill("00000")
+    click("验证并继续")
+    button("粘贴链接下载").wait_for()
+    screen(page, "empty")
+    click("自动订阅")
+    click("新建订阅")
+    page.get_by_label("搜索频道或粘贴链接").fill("@example")
+    click("新建下载")
+    page.get_by_label("搜索频道或粘贴链接").fill("@other_channel")
+    click("继续填写")
+    assert page.get_by_label("搜索频道或粘贴链接").input_value() == "@example"
+    click("试匹配")
+    page.get_by_text("试匹配 2 帖", exact=False).wait_for()
+    screen(page, "editor")
+    click("保存并启用")
+    button("编辑").wait_for()
+    assert rules[0]["main"] == [] and rules[0]["comments"] == ["video"]
+    screen(page, "sub")
+    click("编辑")
+    page.get_by_label("订阅名称（可选）").fill("风光 · 新视频")
+    click("保存更改")
+    button("编辑").wait_for()
+    assert rules[0]["revision"] == 2
+    click("查看下载记录")
+    click("返回订阅")
+    click("新建下载")
+    assert page.get_by_label("搜索频道或粘贴链接").input_value() == "@other_channel"
+    page.get_by_label("搜索频道或粘贴链接").fill("@example")
+    # A main-post-only selection must not request any comments.
+    count = sum(c["action"] == "comments" for c in calls)
+    page.get_by_role("group", name="主帖附件").get_by_text("视频").click()
+    page.get_by_role("group", name="评论区媒体").get_by_text("视频").click()
+    click("预览并选文件")
+    page.get_by_label("选中当前已读取的 2 帖").check()
+    click("准备所选文件")
+    button("下载已选项").click()
+    click("确认加入队列")
+    click("查询创建结果")
+    page.locator("dialog").wait_for()
+    assert len(tasks) == 1 and tasks[0]["count"] == 2
+    assert count == sum(c["action"] == "comments" for c in calls)
+    page.keyboard.press("Escape")
+    click("暂停全部")
+    click("确认暂停")
+    click("恢复上次暂停")
+    click("确认恢复")
+    button("恢复上次暂停").wait_for(state="hidden")
+    screen(page, "tasks")
+    click("新建下载")
+    click("机器人")
+    page.get_by_placeholder("@机器人或原资源链接").fill("@example_bot")
+    click("读取当前页")
+    page.get_by_label("选择当前已读取的 1 项").check()
+    click("下载已选项")
+    click("确认加入队列")
+    page.locator("dialog").get_by_text("补充入口").click()
+    page.get_by_label("带资源编号的原机器人链接").fill("https://t.me/example_bot?start=test")
+    click("核对并保存")
+    page.locator("dialog").get_by_text("重新请求").wait_for()
+    assert all(c.get("op") != "recover" and c.get("step") != "next" for c in calls)
+    page.locator("dialog").get_by_label("关闭").click()
+    click("资源库")
+    click("导入我的频道")
+    page.get_by_label("搜索频道或粘贴链接").fill("@example")
+    click("读取第一页")
+    page.get_by_label("选中当前已读取的 2 帖").check()
+    click("收录所选 2 帖")
+    page.get_by_text("该帖暂时不可读", exact=False).wait_for()
+    click("收录所选 1 帖")
+    page.locator("dialog").wait_for(state="hidden")
+    button("查看文件").first.wait_for()
+    assert len(library) == 2 and not scans
+    screen(page, "library")
+    click("查看文件")
+    click("选择当前未下载")
+    button("下载所选 1 项").wait_for()
+    screen(page, "details")
+    page.keyboard.press("Escape")
+    click("设置")
+    button("注销本机登录").wait_for()
+    screen(page, "settings")
+    secrets = page.evaluate("JSON.stringify([window.localStorage, window.sessionStorage])")
+    assert all(s not in secrets for s in ["?start=", "0"*32, "+10000000", "bot-session"])
+    click("新建下载")
+    page.get_by_label("搜索频道或粘贴链接").fill("https://t.me/example/42")
+    assert page.get_by_label("主帖链接").input_value() == "https://t.me/example/42"
+    click("预览并选文件")
+    page.get_by_label("选择当前已读取的 1 项").wait_for()
+    status.update(accountId="98765", generation=2, displayName="已切换账号")
+    library.clear()
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    button("导入我的频道").wait_for()
+    assert not button("继续填写").count()
+    assert "桌面测试" not in page.locator("body").inner_text()
+    assert not errors, errors
+
+
+def scan_recovery(page):
+    global scan_case
+    scan_case = "initial"
+    button = lambda text: page.get_by_role("button", name=text, exact=True).first
+    file = lambda n: page.get_by_role("checkbox", name=f"山间日出-{n}.mp4")
+    button("新建下载").click()
+    page.get_by_label("搜索频道或粘贴链接").fill("@example")
+    button("预览并选文件").click()
+    page.get_by_role("checkbox", name="日出与云海 · 第 1 辑").check()
+    button("准备所选文件").click()
+    page.get_by_label("选择当前已读取的 2 项").wait_for()
+    assert file(6).is_checked() and file(5).is_checked()
+
+    def selection_saved(response):
+        if not response.url.endswith("/api"):
+            return False
+        data = response.request.post_data_json
+        return data["action"] == "saveScan" and data["snapshot"]["prepared"]["selected"] == ["comment-5"]
+
+    with page.expect_response(selection_saved):
+        file(6).uncheck()
+    previous = len(tasks)
+    page.reload()
+    button("下载任务").click()
+    button("回到选帖").click()
+    page.get_by_text("保留 1 个已选文件", exact=False).wait_for()
+    assert not file(6).is_checked() and file(5).is_checked()
+    button("继续读取评论").click()
+    page.get_by_label("选择当前已读取的 3 项").wait_for()
+    assert not file(4).is_checked() and not file(6).is_checked() and file(5).is_checked()
+    scan_case = "changed"
+    button("核对已选主帖").click()
+    page.get_by_text("新增或变更 2 项", exact=False).wait_for()
+    assert not any(file(i).is_checked() for i in [4, 5, 6, 7])
+    scan_case = "different-channel"
+    button("核对已选主帖").click()
+    page.get_by_text("来源现在指向其他频道", exact=False).wait_for()
+    assert not file(5).count()
+    scan_case = "initial"
+    button("重试核对").click()
+    page.get_by_text("保留 0 个已选文件", exact=False).wait_for()
+    assert not any(file(i).is_checked() for i in [4, 5, 6])
+    assert len(tasks) == previous and not errors, errors
+
+
+if __name__ == "__main__":
+    with sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=str(CHROME) if CHROME.exists() else None)
+        test = browser.new_page(locale="zh-CN", service_workers="block")
+        try:
+            flows(test)
+            scan_recovery(test)
+            print(f"Offline browser flows passed ({len(calls)} intercepted API calls).")
+        except Exception:
+            print(errors)
+            print(test.locator("body").inner_text()[-1200:])
+            raise
+        finally:
+            browser.close()

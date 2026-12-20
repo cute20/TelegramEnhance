@@ -1,0 +1,1189 @@
+//! Per-account library indexes managed posts and their verified discussion threads.
+//! Local files belong to their successful download receipts, never to this index.
+use crate::{
+    app::*,
+    store::Tx,
+    tasks::{Receipt, validate_media},
+};
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value as V, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{ErrorKind, Read, Write},
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+use uuid::Uuid;
+
+// A tag is a complete hashtag from a post caption, independent of free-text search.
+pub(crate) fn tags(body: &str) -> Vec<String> {
+    static HASHTAG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?:^|[^\w#])(#\w+)").expect("valid hashtag pattern")
+    });
+    let mut found = std::collections::BTreeSet::new();
+    HASHTAG
+        .captures_iter(body)
+        .map(|m| m[1].to_owned())
+        .filter(|tag| found.insert(tag.to_lowercase()))
+        .collect()
+}
+
+#[derive(Serialize, Deserialize)]
+struct Mark {
+    identity: String,
+    main: bool,
+    unseen: bool,
+    round: u64,
+}
+#[derive(Serialize, Deserialize)]
+struct Entry {
+    post: V,
+    marks: BTreeMap<String, Mark>,
+    revision: String,
+    thread: Option<(String, String)>,
+    round: u64,
+    baseline: bool,
+    done: bool,
+    cursor: Option<String>,
+}
+
+// A dropped HTTP response can leave a still-running import. Reconcile only
+// after that writer has finished. Ordinary library reads remain independent.
+static IMPORT_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn identity(media: &V) -> String {
+    format!(
+        "{}:{}",
+        text(media, "uniqueId"),
+        media["size"].as_u64().unwrap_or_default()
+    )
+}
+
+fn check_post(post: &V, id: &str) -> Result<()> {
+    ensure!(
+        post["id"] == id && post["managed"] == true,
+        "仅可收录自己管理的频道主帖。外部来源请使用单次下载或订阅。"
+    );
+    ensure!(
+        post["complete"] == true && post["main"].is_array(),
+        "主帖或相册尚未读全，请稍后再试。"
+    );
+    required(post, "chatId")?;
+    required(post, "messageId")?;
+    Ok(())
+}
+
+impl Entry {
+    fn id(&self) -> &str {
+        text(&self.post, "id")
+    }
+    fn files_key(&self) -> String {
+        format!("post-files-{}", self.id())
+    }
+    fn record(&mut self, tx: &mut Tx, media: &V, main: bool) -> Result<()> {
+        validate_media(media)?;
+        let id = required(media, "id")?;
+        if main {
+            ensure!(
+                media["zone"] == "main" && media["chatId"] == self.post["chatId"],
+                "主帖附件来源不一致。"
+            );
+        } else {
+            let (cid, root) = self.thread.as_ref().context("评论缺少所属讨论串。")?;
+            ensure!(
+                media["zone"] == "comment"
+                    && media["postId"] == self.id()
+                    && text(media, "chatId") == cid
+                    && text(media, "threadId") == root,
+                "评论不属于此主帖。"
+            );
+        }
+        let identity = identity(media);
+        let old = self.marks.get(id);
+        let unseen = match old {
+            Some(m) if m.identity == identity => m.unseen,
+            _ if main => self.round > 0,
+            _ => self.baseline,
+        };
+        self.marks.insert(
+            id.into(),
+            Mark {
+                identity,
+                main,
+                unseen,
+                round: self.round,
+            },
+        );
+        tx.put(&self.files_key(), id, media)
+    }
+    fn prune(&mut self, tx: &mut Tx, main: bool) -> Result<()> {
+        let key = self.files_key();
+        for (id, m) in &self.marks {
+            if m.main == main && m.round != self.round {
+                tx.del(&key, id)?
+            }
+        }
+        self.marks
+            .retain(|_, m| m.main != main || m.round == self.round);
+        Ok(())
+    }
+    fn create(tx: &mut Tx, id: &str, post: V) -> Result<bool> {
+        check_post(&post, id)?;
+        if tx.get::<Self>("library", id)?.is_some() {
+            return Ok(false);
+        }
+        let mut entry = Self {
+            post,
+            marks: BTreeMap::new(),
+            revision: uid(),
+            thread: None,
+            round: 0,
+            baseline: false,
+            done: false,
+            cursor: None,
+        };
+        for media in entry.post["main"].as_array().unwrap().clone() {
+            entry.record(tx, &media, true)?;
+        }
+        tx.put("library", id, &entry)?;
+        Ok(true)
+    }
+
+    /// A complete head-to-end walk of the *same* thread is the only proof of
+    /// absence. A partial page, a lost discussion or stale HTTP reply is not.
+    fn merge(&mut self, tx: &mut Tx, fresh: Option<V>, page: V) -> Result<()> {
+        let id = self.id().to_owned();
+        if let Some(post) = fresh {
+            check_post(&post, &id)?;
+            ensure!(
+                post["chatId"] == self.post["chatId"] && post["albumId"] == self.post["albumId"],
+                "主帖身份已改变。"
+            );
+            self.post = post;
+            self.round += 1;
+            self.cursor = None;
+            for m in self.post["main"].as_array().unwrap().clone() {
+                self.record(tx, &m, true)?;
+            }
+            self.prune(tx, true)?;
+        }
+        let files = list(&page)?;
+        self.done = page["done"].as_bool().context("未能确认本页是否完整。")?;
+        if page["hasDiscussion"] == true {
+            let target = (
+                required(&page, "threadChatId")?.to_owned(),
+                required(&page, "threadId")?.to_owned(),
+            );
+            ensure!(
+                self.thread.as_ref().is_none_or(|t| t == &target),
+                "原讨论串已变化，已保留上次读取结果。"
+            );
+            self.thread = Some(target);
+            for m in files {
+                self.record(tx, m, false)?;
+            }
+            if self.done {
+                ensure!(
+                    files.is_empty() && page["cursor"].is_null(),
+                    "本次未读到可信的评论末尾，原记录已保留。"
+                );
+                self.prune(tx, false)?;
+            }
+        } else {
+            ensure!(
+                page["hasDiscussion"] == false
+                    && self.thread.is_none()
+                    && self.done
+                    && files.is_empty(),
+                "原讨论区暂时不可用，已保留旧评论。"
+            );
+        }
+        self.cursor = if self.done {
+            self.baseline = true;
+            None
+        } else {
+            Some(next_cursor(&page, self.cursor.as_deref().unwrap_or(""))?)
+        };
+        self.revision = uid();
+        tx.put("library", &id, self)
+    }
+}
+
+// Receipt metadata is snapshotted in one read. Filesystem work runs after the
+// transaction to avoid holding a database snapshot across a sleeping drive.
+struct Local {
+    queue: Option<String>,
+    receipt: Option<Receipt>,
+    bad: bool,
+}
+impl Local {
+    fn read(tx: &Tx, id: &str, m: &Mark) -> Result<Self> {
+        let queue = tx.get("queue", id)?;
+        let receipt = tx
+            .get::<Receipt>("local", id)?
+            .filter(|r| r.identity == m.identity);
+        let bad = match &receipt {
+            None => false,
+            Some(r) => tx.get::<String>("invalid", id)?.as_deref() == Some(fingerprint(r).as_str()),
+        };
+        Ok(Self {
+            queue,
+            receipt,
+            bad,
+        })
+    }
+    fn label(&self) -> &'static str {
+        if self.queue.is_some() {
+            return "queued";
+        }
+        match &self.receipt {
+            Some(r) => status(r, self.bad),
+            None => "none",
+        }
+    }
+}
+pub(crate) fn fingerprint(r: &Receipt) -> String {
+    digest(format!("{}\0{}\0{}", r.path, r.hash, r.identity).as_bytes())
+}
+fn unsafe_link(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+pub(crate) fn status(r: &Receipt, bad: bool) -> &'static str {
+    let path = Path::new(&r.path);
+    if !path.is_absolute() {
+        return "offline";
+    }
+    match fs::symlink_metadata(path) {
+        Ok(meta) if !meta.is_file() || unsafe_link(&meta) || meta.len() != r.size || bad => {
+            "invalid"
+        }
+        Ok(_) => "saved",
+        Err(e) if e.kind() == ErrorKind::NotFound && parent_online(path) => "missing",
+        Err(_) => "offline",
+    }
+}
+fn parent_online(path: &Path) -> bool {
+    for parent in path.ancestors().skip(1) {
+        match fs::symlink_metadata(parent) {
+            Ok(meta) => return meta.is_dir() && !unsafe_link(&meta),
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(_) => return false,
+        }
+    }
+    false
+}
+fn verify_bytes(r: Receipt) -> Result<bool> {
+    match status(&r, false) {
+        "offline" => bail!("本机路径暂不可访问，请确认磁盘在线且有读取权限。"),
+        "missing" => bail!("本机文件已不存在，可以单独补下载。"),
+        "invalid" => return Ok(false),
+        _ => (),
+    }
+    let mut file = fs::File::open(&r.path).context("本机文件不可读取。")?;
+    let mut digest = Sha256::new();
+    let mut buffer = vec![0; 1024 * 1024];
+    let mut total = 0;
+    loop {
+        let n = file.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        digest.update(&buffer[..n]);
+    }
+    Ok(total == r.size && format!("{:x}", digest.finalize()) == r.hash)
+}
+
+struct Snapshot {
+    entry: Entry,
+    local: BTreeMap<String, Local>,
+    files: Option<Vec<V>>,
+}
+impl Snapshot {
+    fn read(tx: &Tx, entry: Entry, detail: bool) -> Result<Self> {
+        let mut local = BTreeMap::new();
+        for (id, mark) in &entry.marks {
+            local.insert(id.clone(), Local::read(tx, id, mark)?);
+        }
+        let files = if detail {
+            Some(tx.list(&entry.files_key())?)
+        } else {
+            None
+        };
+        Ok(Self {
+            entry,
+            local,
+            files,
+        })
+    }
+    fn describe(self) -> (V, bool) {
+        let mut post = self.entry.post;
+        post["tags"] = json!(tags(text(&post, "text")));
+        let mut labels = BTreeMap::new();
+        for (id, l) in &self.local {
+            labels.insert(id.as_str(), l.label());
+        }
+        post["files"] = json!(labels.len());
+        post["saved"] = json!(labels.values().filter(|l| **l == "saved").count());
+        post["unseen"] = json!(self.entry.marks.values().filter(|m| m.unseen).count());
+        post["done"] = json!(self.entry.done);
+        post["cursor"] = json!(self.entry.cursor);
+        if let Some(mut files) = self.files {
+            for m in &mut files {
+                let id = text(m, "id").to_owned();
+                let Some(local) = self.local.get(&id) else {
+                    continue;
+                };
+                m["local"] = json!(labels.get(id.as_str()));
+                if let Some(t) = &local.queue {
+                    m["taskId"] = json!(t)
+                }
+                if let Some(r) = &local.receipt {
+                    m["path"] = json!(r.path)
+                }
+                m["unseen"] = json!(self.entry.marks.get(&id).is_some_and(|m| m.unseen))
+            }
+            files.sort_by_key(|m| {
+                (
+                    m["zone"] != "main",
+                    std::cmp::Reverse(m["date"].as_i64().unwrap_or(0)),
+                )
+            });
+            post["media"] = V::Array(files);
+        }
+        (post, labels.values().any(|label| *label == "missing"))
+    }
+}
+
+impl App {
+    async fn library_list(&self, s: &Session, v: &V) -> Result<V> {
+        let (offset, limit) = page(v);
+        let filter = text(v, "filter");
+        let channel = text(v, "chatId");
+        let query = text(v, "q");
+        let selected = v["tags"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(V::as_str)
+            .map(|v| v.trim().to_lowercase())
+            .collect::<Vec<_>>();
+        let (channels, mut snapshots, total) = self.db.read(&s.0, |tx| {
+            let mut channels = BTreeMap::new();
+            let mut entries = Vec::new();
+            for entry in tx.list::<Entry>("library")? {
+                let p = &entry.post;
+                let chat = text(p, "chatId");
+                channels.insert(
+                    chat.to_owned(),
+                    json!({"id":chat,"title":p["channelTitle"],"managed":true}),
+                );
+                if (!channel.is_empty() && channel != chat)
+                    || (filter == "new" && !entry.marks.values().any(|m| m.unseen))
+                {
+                    continue;
+                }
+                if !selected.is_empty() {
+                    let labels = tags(text(p, "text"))
+                        .into_iter()
+                        .map(|t| t.to_lowercase())
+                        .collect::<Vec<_>>();
+                    if !selected.iter().all(|tag| labels.contains(tag)) {
+                        continue;
+                    }
+                }
+                if matches(
+                    &format!(
+                        "{} {} {}",
+                        text(p, "title"),
+                        text(p, "text"),
+                        text(p, "channelTitle")
+                    ),
+                    query,
+                ) {
+                    entries.push(entry)
+                }
+            }
+            entries.sort_by_key(|e| std::cmp::Reverse(e.post["date"].as_i64().unwrap_or(0)));
+            let total = entries.len();
+            let selected = if filter == "missing" {
+                entries
+            } else {
+                entries.into_iter().skip(offset).take(limit).collect()
+            };
+            let snapshots = selected
+                .into_iter()
+                .map(|e| Snapshot::read(tx, e, false))
+                .collect::<Result<Vec<_>>>()?;
+            Ok((channels.into_values().collect::<Vec<_>>(), snapshots, total))
+        })?;
+        let missing = filter == "missing";
+        let result = tokio::task::spawn_blocking(move || {
+            let rows = snapshots
+                .drain(..)
+                .map(Snapshot::describe)
+                .filter(|(_, lost)| !missing || *lost)
+                .map(|(post, _)| post)
+                .collect::<Vec<_>>();
+            let total = if missing { rows.len() } else { total };
+            let items = if missing {
+                rows.into_iter().skip(offset).take(limit).collect()
+            } else {
+                rows
+            };
+            json!({"items":items,"channels":channels,"total":total})
+        })
+        .await?;
+        self.current(s)?;
+        Ok(result)
+    }
+    async fn library_detail(&self, s: &Session, id: &str) -> Result<V> {
+        let snapshot = self
+            .db
+            .read(&s.0, |tx| Snapshot::read(tx, tx.need("library", id)?, true))?;
+        let (post, _) = tokio::task::spawn_blocking(move || snapshot.describe()).await?;
+        self.current(s)?;
+        Ok(post)
+    }
+    async fn sync_post(&self, s: &Session, id: &str, reset: bool) -> Result<V> {
+        let mut entry: Entry = self.db.read(&s.0, |t| t.need("library", id))?;
+        let from_head = reset || entry.done || entry.cursor.is_none();
+        let original = &entry.post;
+        let fresh = if from_head {
+            let post=self.read(s,json!({"action":"post","chatId":original["chatId"],"messageId":original["messageId"]})).await?;
+            check_post(&post, id)?;
+            Some(post)
+        } else {
+            None
+        };
+        let page = self
+            .read(
+                s,
+                json!({"action":"comments","post":fresh.as_ref().unwrap_or(original),
+            "cursor":if from_head{None}else{entry.cursor.as_ref()}}),
+            )
+            .await?;
+        self.write(s, |tx| {
+            let current: Entry = tx.need("library", id)?;
+            ensure!(
+                current.revision == entry.revision,
+                "主帖已被更新，请重新打开。"
+            );
+            entry.merge(tx, fresh, page)
+        })?;
+        self.library_detail(s, id).await
+    }
+
+    async fn import_posts(&self, s: &Session, v: &V) -> Result<V> {
+        let posts = v["posts"].as_array().context("请选择主帖。")?;
+        ensure!(!posts.is_empty(), "请至少选择一条主帖。");
+        let _guard = IMPORT_GATE.lock().await;
+        self.current(s)?;
+        let mut added = 0;
+        let mut failed = Vec::new();
+        for post in posts {
+            let id = required(post, "id")?;
+            let result = async {
+                if self
+                    .db
+                    .read(&s.0, |t| Ok(t.get::<Entry>("library", id)?.is_some()))?
+                {
+                    return Ok(false);
+                }
+                let fresh = self
+                    .read(
+                        s,
+                        json!({"action":"post","chatId":required(post,"chatId")?,
+                    "messageId":required(post,"messageId")?}),
+                    )
+                    .await?;
+                self.write(s, |t| Entry::create(t, id, fresh))
+            }
+            .await;
+            match result {
+                Ok(true) => added += 1,
+                Ok(false) => (),
+                Err(e) => {
+                    self.current(s)?;
+                    failed.push(json!({"id":id,"reason":e.to_string()}))
+                }
+            }
+        }
+        Ok(json!({"added":added,"failed":failed}))
+    }
+
+    async fn local_action(&self, s: &Session, action: &str, id: &str) -> Result<V> {
+        let receipt: Receipt = self.db.read(&s.0, |tx| tx.need("local", id))?;
+        if action == "locate" {
+            ensure!(
+                status(&receipt, false) == "saved",
+                "文件已变化或位置无法访问，请刷新后重试。"
+            );
+            self.current(s)?;
+            locate(&receipt.path)?;
+            return Ok(json!({"ok":true}));
+        }
+        let expected = fingerprint(&receipt);
+        let valid = tokio::task::spawn_blocking(move || verify_bytes(receipt)).await??;
+        self.write(s, |tx| {
+            let current: Receipt = tx.need("local", id)?;
+            ensure!(
+                fingerprint(&current) == expected,
+                "本机记录已更新，请重新校验。"
+            );
+            if valid {
+                tx.del("invalid", id)
+            } else {
+                tx.put("invalid", id, &expected)
+            }
+        })?;
+        Ok(json!({"ok":true,"valid":valid}))
+    }
+
+    pub async fn library_api(&self, s: &Session, v: &V) -> Result<V> {
+        let action = required(v, "action")?;
+        match action {
+            "library" if v.get("checkImported").is_some() => {
+                let ids = v["checkImported"]
+                    .as_array()
+                    .filter(|ids| (1..=3).contains(&ids.len()))
+                    .context("请选择本次待核对的主帖。")?;
+                let _guard = IMPORT_GATE.lock().await;
+                self.current(s)?;
+                self.db.read(&s.0, |tx| {
+                    let mut imported = Vec::new();
+                    for item in ids {
+                        let id = item
+                            .as_str()
+                            .filter(|x| !x.is_empty())
+                            .context("主帖编号无效")?;
+                        if tx.get::<Entry>("library", id)?.is_some() {
+                            imported.push(id);
+                        }
+                    }
+                    Ok(json!({"imported": imported}))
+                })
+            }
+            "library" => self.library_list(s, v).await,
+            "libraryPost" => self.library_detail(s, required(v, "id")?).await,
+            "syncPost" => {
+                self.sync_post(s, required(v, "id")?, v["reset"] == true)
+                    .await
+            }
+            "import" => self.import_posts(s, v).await,
+            "seen" | "forget" => self.write(s, |tx| {
+                let id = required(v, "id")?;
+                let mut entry: Entry = tx.need("library", id)?;
+                if action == "seen" {
+                    for m in entry.marks.values_mut() {
+                        m.unseen = false;
+                    }
+                    entry.revision = uid();
+                    tx.put("library", id, &entry)?;
+                } else {
+                    let key = entry.files_key();
+                    for media in entry.marks.keys() {
+                        tx.del(&key, media)?;
+                    }
+                    tx.del("library", id)?;
+                }
+                Ok(json!({"ok":true}))
+            }),
+            "locate" if !text(v, "taskId").is_empty() => {
+                let path = self.db.read(&s.0, |tx| {
+                    let job: crate::tasks::Batch = tx.need("batch", required(v, "taskId")?)?;
+                    let key = required(v, "id")?;
+                    let f = job
+                        .files
+                        .iter()
+                        .find(|f| f.id == key && f.done())
+                        .context("该批次尚无这个文件的完成记录。")?;
+                    Ok(f.receipt())
+                })?;
+                ensure!(
+                    status(&path, false) == "saved",
+                    "该批次保存的文件已变化或位置无法访问。"
+                );
+                self.current(s)?;
+                locate(&path.path)?;
+                Ok(json!({"ok":true}))
+            }
+            "locate" | "verify" => self.local_action(s, action, required(v, "id")?).await,
+            "scans" => self.db.read(&s.0, |tx| {
+                let id = text(v, "id");
+                let mut items = if id.is_empty() {
+                    tx.list::<V>("scan")?
+                } else {
+                    vec![tx.need::<V>("scan", id)?]
+                };
+                for item in &mut items {
+                    if v["summary"] == true {
+                        if let Some(obj) = item.as_object_mut()
+                            && let Some(snapshot) = obj.remove("snapshot")
+                        {
+                            obj.insert("progress".into(), scan_progress(&snapshot));
+                        }
+                    } else if item["snapshot"].is_null() {
+                        item["snapshot"] = tx.need("scanPayload", required(item, "id")?)?;
+                    }
+                }
+                items.sort_by_key(|x| std::cmp::Reverse(x["updated"].as_i64().unwrap_or_default()));
+                Ok(json!({"items":items}))
+            }),
+            "forgetScan" => self.write(s, |tx| {
+                tx.del("scanPayload", required(v, "id")?)?;
+                tx.del("scan", required(v, "id")?)?;
+                Ok(json!({"ok":true}))
+            }),
+            "saveScan" => self.write(s, |tx| save_scan(tx, v)),
+            _ => bail!("不支持的资源库操作。"),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn locate(path: &str) -> Result<()> {
+    let system =
+        PathBuf::from(std::env::var_os("SystemRoot").context("找不到 Windows 系统目录。")?);
+    ensure!(system.is_absolute(), "系统目录不可用。");
+    std::process::Command::new(system.join("explorer.exe"))
+        .arg("/select,")
+        .arg(path)
+        .spawn()
+        .context("无法打开资源管理器。")?;
+    Ok(())
+}
+#[cfg(not(windows))]
+fn locate(_: &str) -> Result<()> {
+    bail!("仅 Windows 支持定位文件。")
+}
+
+fn safe_scan(v: &V) -> bool {
+    match v {
+        V::Object(map) => map.iter().all(|(k, x)| {
+            let name = k.to_ascii_lowercase();
+            match name.as_str() {
+                "entry" | "password" | "apihash" | "token" | "secret" | "phone" | "code"
+                | "auth" => false,
+                "kind" | "zone" => x != "bot",
+                "source" => x.as_str().is_some_and(|s| {
+                    !s.contains('#')
+                        && (!s.contains('?')
+                            || url::Url::parse(s).is_ok_and(|u| {
+                                u.query_pairs().all(|(name, _)| {
+                                    matches!(name.as_ref(), "single" | "t" | "mode" | "embed")
+                                })
+                            }))
+                }),
+                _ => safe_scan(x),
+            }
+        }),
+        V::Array(a) => a.iter().all(safe_scan),
+        _ => true,
+    }
+}
+
+fn scan_progress(snapshot: &V) -> V {
+    let count = |value: &V| value.as_array().map(Vec::len);
+    json!({"posts":count(&snapshot["read"]["posts"]),
+           "selected":count(&snapshot["read"]["selected"]),
+           "files":count(&snapshot["prepared"]["selected"])})
+}
+
+fn save_scan(tx: &mut Tx, v: &V) -> Result<V> {
+    let id = required(v, "id")?;
+    let kind = required(v, "kind")?;
+    let state = required(v, "state")?;
+    let snapshot = &v["snapshot"];
+    let read = &snapshot["read"];
+    ensure!(
+        Uuid::parse_str(id).is_ok() && matches!(state, "ready" | "paused"),
+        "无效的选帖进度。"
+    );
+    ensure!(
+        match kind {
+            "import" => snapshot["imported"].is_array(),
+            "download" => snapshot["form"]["kind"] == "channel",
+            _ => false,
+        } && read["posts"].is_array()
+            && read["selected"].is_array()
+            && read["done"].is_boolean()
+            && safe_scan(snapshot),
+        "仅可保存频道选帖进度，请检查来源。"
+    );
+    let previous = tx.get::<V>("scan", id)?;
+    ensure!(
+        previous.as_ref().is_none_or(|x| x["kind"] == kind),
+        "进度类型已改变，请从原入口继续。"
+    );
+    let held = previous.is_some_and(|x| x["pauseAll"] == true) && v["resume"] != true;
+    let state = if held { "paused" } else { state };
+    // Polling the task centre only reads compact headers. Persist the resumable
+    // selection in the same transaction, and load it only for the chosen scan.
+    tx.put("scanPayload", id, snapshot)?;
+    tx.put(
+        "scan",
+        id,
+        &json!({"id":id,"title":required(v,"title")?,"kind":kind,
+        "updated":now(),"state":state,"progress":scan_progress(snapshot),"pauseAll":held}),
+    )?;
+    Ok(json!({"ok":true,"paused":state=="paused"}))
+}
+
+// Only previews fetched through Reader live here. In particular, never walk
+// the TDLib files tree or a download destination when trimming this cache.
+const HEADER: &[u8] = b"TelegramEnhance thumbnail 2\n";
+const MAX_THUMB: u64 = 2_796_300;
+
+#[derive(Default)]
+struct Cache {
+    epoch: u64,
+    bytes: u64,
+    root: Option<PathBuf>,
+}
+static CACHE: Mutex<Cache> = Mutex::new(Cache {
+    epoch: 0,
+    bytes: 0,
+    root: None,
+});
+static READERS: [tokio::sync::Mutex<()>; 32] = [const { tokio::sync::Mutex::const_new(()) }; 32];
+
+fn cache_dir(root: &Path) -> Result<PathBuf> {
+    let dir = root.join("thumbnails");
+    if let Err(err) = fs::create_dir(&dir)
+        && err.kind() != ErrorKind::AlreadyExists
+    {
+        return Err(err.into());
+    }
+    let meta = fs::symlink_metadata(&dir)?;
+    ensure!(meta.is_dir() && !unsafe_link(&meta), "缩略图缓存路径无效。");
+    Ok(dir)
+}
+
+fn thumb_key(account: &str, m: &V) -> String {
+    digest(
+        json!([
+            account,
+            m["id"],
+            m["chatId"],
+            m["messageId"],
+            m["uniqueId"],
+            m["size"],
+            m["kind"],
+            m["zone"],
+            m["threadId"]
+        ])
+        .to_string(),
+    )
+}
+fn valid_preview(url: &str) -> bool {
+    let Some((prefix, data)) = url.split_once(',') else {
+        return false;
+    };
+    matches!(
+        prefix,
+        "data:image/jpeg;base64" | "data:image/png;base64" | "data:image/webp;base64"
+    ) && !data.is_empty()
+        && data
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'='))
+}
+fn owned_thumb(path: &Path) -> Option<(fs::Metadata, fs::File)> {
+    let key = path.file_name()?.to_str()?.strip_suffix(".thumb")?;
+    if key.len() != 64 || !key.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || unsafe_link(&meta) || meta.len() > MAX_THUMB {
+        return None;
+    }
+    let mut f = fs::File::open(path).ok()?;
+    let mut header = [0u8; HEADER.len()];
+    f.read_exact(&mut header).ok()?;
+    (header == HEADER).then_some((meta, f))
+}
+fn cached(root: &Path, key: &str) -> Option<String> {
+    let path = cache_dir(root).ok()?.join(format!("{key}.thumb"));
+    let (_, f) = owned_thumb(&path)?;
+    let mut url = String::new();
+    f.take(MAX_THUMB).read_to_string(&mut url).ok()?;
+    valid_preview(&url).then_some(url)
+}
+
+impl Cache {
+    fn trim(&mut self, root: &Path, limit: Option<u64>) -> Result<u64> {
+        let dir = cache_dir(root)?;
+        let mut bytes = 0u64;
+        let mut rows = Vec::new();
+        for item in fs::read_dir(dir)? {
+            let path = item?.path();
+            if let Some((meta, _)) = owned_thumb(&path) {
+                bytes = bytes.saturating_add(meta.len());
+                if limit.is_some() {
+                    rows.push((meta.modified().ok(), path, meta.len()));
+                }
+            }
+        }
+        if let Some(limit) = limit
+            && bytes > limit
+        {
+            rows.sort_by_key(|row| row.0);
+            for (_, path, len) in rows {
+                if bytes <= limit {
+                    break;
+                }
+                if owned_thumb(&path).is_some() {
+                    fs::remove_file(path)?;
+                    bytes = bytes.saturating_sub(len);
+                }
+            }
+        }
+        self.root = Some(root.to_owned());
+        self.bytes = bytes;
+        Ok(bytes)
+    }
+
+    fn save(&mut self, root: &Path, key: &str, url: &str, limit: u64) -> Result<()> {
+        let n = (url.len() + HEADER.len()) as u64;
+        if n > MAX_THUMB || n > limit || !valid_preview(url) {
+            return Ok(());
+        }
+        if self.root.as_deref() != Some(root) || self.bytes.saturating_add(n) > limit {
+            // Reclaim a little headroom to avoid traversing the folder on every miss.
+            self.trim(root, Some((limit - n).min(limit - limit / 10)))?;
+        }
+        let path = cache_dir(root)?.join(format!("{key}.thumb"));
+        let mut f = fs::File::create_new(&path)?;
+        if let Err(err) = f
+            .write_all(HEADER)
+            .and_then(|()| f.write_all(url.as_bytes()))
+        {
+            drop(f);
+            let _ = fs::remove_file(path);
+            return Err(err.into());
+        }
+        self.bytes += n;
+        Ok(())
+    }
+}
+
+impl App {
+    pub fn cache_size(&self, limit: Option<u64>) -> Result<u64> {
+        let mut cache = CACHE.lock().unwrap();
+        if limit.is_some() {
+            cache.epoch = cache.epoch.wrapping_add(1)
+        }
+        cache.trim(&self.root, limit)
+    }
+
+    pub async fn thumbnail(&self, s: &Session, v: &V) -> Result<V> {
+        let m = &v["media"];
+        validate_media(m)?;
+        let key = thumb_key(&s.0, m);
+        let stripe = u8::from_str_radix(&key[..2], 16)? as usize % READERS.len();
+        let _guard = READERS[stripe].lock().await;
+        self.current(s)?;
+        let epoch = CACHE.lock().unwrap().epoch;
+        let root = self.root.clone();
+        let name = key.clone();
+        if let Some(url) = tokio::task::spawn_blocking(move || cached(&root, &name)).await? {
+            self.current(s)?;
+            return Ok(json!({"dataUrl":url}));
+        }
+        let result = self.read(s, v.clone()).await?;
+        let url = required(&result, "dataUrl")?.to_owned();
+        let limit = self.prefs()?.cache_mb * 1_048_576;
+        let root = self.root.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut cache = CACHE.lock().unwrap();
+            // A complete clear must not be undone by in-flight responses. A
+            // full or inaccessible cache must not disable the live preview.
+            if epoch == cache.epoch {
+                let _ = cache.save(&root, &key, &url, limit);
+            }
+        })
+        .await?;
+        self.current(s)?;
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Store;
+    use std::{collections::VecDeque, sync::Arc};
+
+    fn media(id: &str) -> V {
+        json!({"id":id,"uniqueId":format!("source{id}"),"messageId":id,"size":4,
+            "kind":"photo","chatId":"-2","zone":"comment","threadId":"9","postId":"post1"})
+    }
+    fn post() -> V {
+        let mut m = media("1");
+        m["chatId"] = json!("-1");
+        m["zone"] = json!("main");
+        json!({"id":"post1","messageId":"1","chatId":"-1","channelTitle":"书房",
+            "title":"今日推荐","text":"一本书 #读书","managed":true,"complete":true,"main":[m]})
+    }
+    fn comments(files: Vec<V>, cursor: Option<&str>) -> V {
+        json!({"hasDiscussion":true,"done":cursor.is_none(),"items":files,"threadChatId":"-2",
+               "threadId":"9","cursor":cursor})
+    }
+
+    #[derive(Default)]
+    struct Stub(Mutex<VecDeque<V>>);
+    impl Stub {
+        fn push(&self, v: V) {
+            self.0.lock().unwrap().push_back(v)
+        }
+    }
+    #[async_trait::async_trait]
+    impl Remote for Stub {
+        fn status(&self) -> V {
+            json!({})
+        }
+        fn session(&self) -> Result<Session> {
+            Ok(("111".into(), 2))
+        }
+        async fn auth(&self, _: V) -> Result<V> {
+            unreachable!()
+        }
+        async fn read(&self, g: u64, _: V) -> Result<V> {
+            assert_eq!(g, 2);
+            Ok(self
+                .0
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("unexpected Telegram read"))
+        }
+        async fn chunk(&self, _: u64, _: i32, _: i64, _: i32) -> Result<Vec<u8>> {
+            unreachable!()
+        }
+        async fn finish(&self, _: u64, _: i32, _: i64) -> Result<()> {
+            unreachable!()
+        }
+        async fn cancel(&self, _: u64, _: i32) {
+            unreachable!()
+        }
+    }
+    async fn call(app: &App, mut req: V) -> Result<V> {
+        req["accountId"] = json!("111");
+        req["generation"] = json!(2);
+        app.call(req).await
+    }
+    #[tokio::test]
+    async fn import_confirms_ownership_handles_partial_success_and_keeps_other_accounts_empty()
+    -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let remote = Arc::new(Stub::default());
+        let app = App::new(root.path().into(), remote.clone())?;
+        let mut blocked = post();
+        blocked["id"] = json!("blocked");
+        blocked["managed"] = json!(false);
+        remote.push(blocked.clone());
+        remote.push(post());
+        blocked["managed"] = json!(true);
+        let response = call(
+            &app,
+            json!({"action":"import","posts":[blocked,post(),post()]}),
+        )
+        .await?;
+        assert_eq!(response["added"], 1);
+        assert_eq!(response["failed"][0]["id"], "blocked");
+        assert!(
+            app.db
+                .read("222", |tx| tx.list::<Entry>("library"))?
+                .is_empty()
+        );
+        let page = call(
+            &app,
+            json!({"action":"library","chatId":"-1","q":"书房 #读书"}),
+        )
+        .await?;
+        assert_eq!(page["total"], 1);
+        assert_eq!(page["items"][0]["files"], 1);
+        assert_eq!(page["items"][0]["unseen"], 0);
+        assert_eq!(page["items"][0]["tags"], json!(["#读书"]));
+        let filter = |tags: V| json!({"action":"library","chatId":"-1","q":"一本","tags":tags});
+        assert_eq!(call(&app, filter(json!(["#读书"]))).await?["total"], 1);
+        assert_eq!(call(&app, filter(json!(["#读"]))).await?["total"], 0);
+        assert_eq!(
+            call(&app, filter(json!(["#读书", "#书房"]))).await?["total"],
+            0
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn reconcile_lost_import_response_only_reads_local_receipts() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let remote = Arc::new(Stub::default());
+        let app = App::new(root.path().into(), remote.clone())?;
+        remote.push(post());
+        call(&app, json!({"action":"import","posts":[post()]})).await?;
+        let request = json!({"action":"library","checkImported":["not-imported","post1"]});
+        let result = call(&app, request.clone()).await?;
+        assert_eq!(result, json!({"imported":["post1"]}));
+        assert_eq!(call(&app, request).await?, result);
+        assert!(
+            call(&app, json!({"action":"library","checkImported":[1]}))
+                .await
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_complete_same_thread_walk_can_prune_and_unseen_is_idempotent() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let remote = Arc::new(Stub::default());
+        let app = App::new(root.path().into(), remote.clone())?;
+        app.db
+            .write("111", |tx| Entry::create(tx, "post1", post()))?;
+        let step = json!({"action":"syncPost","id":"post1"});
+        remote.push(post());
+        remote.push(comments(vec![media("2"), media("3")], Some("page1")));
+        let p = call(&app, step.clone()).await?;
+        assert_eq!(p["files"], 3);
+        assert_eq!(p["done"], false);
+        remote.push(comments(vec![], None));
+        let p = call(&app, step.clone()).await?;
+        assert_eq!(p["unseen"], 0);
+        assert_eq!(p["done"], true);
+
+        remote.push(post());
+        remote.push(json!({"done":true,"items":[],"hasDiscussion":false}));
+        assert!(call(&app, step.clone()).await.is_err());
+        remote.push(post());
+        remote.push(comments(vec![media("3"), media("4")], Some("again")));
+        let p = call(&app, step.clone()).await?;
+        assert_eq!(p["files"], 4);
+        assert_eq!(p["unseen"], 1);
+        let mut swapped = comments(vec![], None);
+        swapped["threadId"] = json!("10");
+        remote.push(swapped);
+        assert!(call(&app, step.clone()).await.is_err());
+        remote.push(comments(vec![], Some("again")));
+        assert!(call(&app, step.clone()).await.is_err());
+        let p = call(&app, json!({"action":"libraryPost","id":"post1"})).await?;
+        assert_eq!(p["files"], 4);
+        assert_eq!(p["cursor"], "again");
+
+        remote.push(comments(vec![], None));
+        let p = call(&app, step.clone()).await?;
+        assert_eq!(p["files"], 3);
+        assert_eq!(p["unseen"], 1);
+        call(&app, json!({"action":"seen","id":"post1"})).await?;
+        remote.push(post());
+        remote.push(comments(vec![media("3"), media("4")], Some("page1")));
+        assert_eq!(call(&app, step).await?["unseen"], 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn verify_flags_changed_bytes_and_forget_preserves_local_receipts() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("image.png");
+        fs::write(&path, b"aaaa")?;
+        let app = App::new(root.path().into(), Arc::new(Stub::default()))?;
+        let receipt = Receipt {
+            id: "1".into(),
+            path: path.display().to_string(),
+            size: 4,
+            hash: digest(b"aaaa"),
+            identity: "source1:4".into(),
+        };
+        app.db.write("111", |tx| {
+            Entry::create(tx, "post1", post())?;
+            tx.put("local", "1", &receipt)
+        })?;
+        let verify = json!({"action":"verify","id":"1"});
+        let detail = json!({"action":"libraryPost","id":"post1"});
+        assert_eq!(call(&app, verify.clone()).await?["valid"], true);
+        assert_eq!(call(&app, detail.clone()).await?["saved"], 1);
+        fs::write(&path, b"bbbb")?;
+        assert_eq!(call(&app, verify.clone()).await?["valid"], false);
+        assert_eq!(
+            call(&app, detail.clone()).await?["media"][0]["local"],
+            "invalid"
+        );
+        fs::remove_file(&path)?;
+        assert_eq!(
+            call(&app, json!({"action":"library","filter":"missing"})).await?["total"],
+            1
+        );
+        fs::write(&path, b"aaaa")?;
+        assert_eq!(call(&app, verify).await?["valid"], true);
+        call(&app, json!({"action":"forget","id":"post1"})).await?;
+        assert!(call(&app, detail).await.is_err());
+        app.db.read("111", |tx| {
+            assert!(tx.list::<V>("post-files-post1")?.is_empty());
+            assert_eq!(tx.need::<Receipt>("local", "1")?.hash, receipt.hash);
+            Ok(())
+        })?;
+        assert_eq!(fs::read(path)?, b"aaaa");
+        Ok(())
+    }
+
+    #[test]
+    fn scan_draft_honors_pause_all_and_rejects_private_fields() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let db = Store::open(root.path())?;
+        let id = uid();
+        let mut v = json!({"id":id,"state":"ready","kind":"import","title":"书房","snapshot":{"read":{
+            "posts":[post()],"source":"https://t.me/books/3?single","selected":[],"done":false},"imported":[]}});
+        db.write("111", |tx| {
+            assert_eq!(save_scan(tx, &v)?["paused"], false);
+            let mut previous: V = tx.need("scan", &id)?;
+            previous["pauseAll"] = json!(true);
+            tx.put("scan", &id, &previous)?;
+            assert_eq!(save_scan(tx, &v)?["paused"], true);
+            assert_eq!(tx.need::<V>("scan", &id)?["state"], "paused");
+            v["resume"] = json!(true);
+            assert_eq!(save_scan(tx, &v)?["paused"], false);
+            v["snapshot"]["read"]["source"] = json!("https://t.me/reader_bot?start=fake");
+            assert!(save_scan(tx, &v).is_err());
+            v["snapshot"]["read"]["source"] = json!("-1");
+            v["snapshot"]["read"]["entry"] = json!("bot-entry");
+            assert!(save_scan(tx, &v).is_err());
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn cache_is_account_scoped_bounded_and_never_clears_unrelated_files() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let root = root.path();
+        let dir = cache_dir(root)?;
+        let other = dir.join(format!("{}.thumb", digest(b"user-file")));
+        fs::write(&other, b"other file")?;
+        let mut c = Cache::default();
+        let a = thumb_key("111", &media("2"));
+        let b = thumb_key("222", &media("2"));
+        assert_ne!(a, b);
+        let url = "data:image/jpeg;base64,/9j/AA==";
+        let cap = (HEADER.len() + url.len()) as u64;
+        c.save(root, &a, url, cap)?;
+        assert_eq!(cached(root, &a).as_deref(), Some(url));
+        assert!(cached(root, &b).is_none());
+        c.save(root, &b, url, cap)?;
+        assert!(cached(root, &a).is_none());
+        assert_eq!(c.trim(root, None)?, cap);
+        assert_eq!(c.trim(root, Some(0))?, 0);
+        assert!(cached(root, &b).is_none());
+        assert_eq!(fs::read(other)?, b"other file");
+        Ok(())
+    }
+}
