@@ -283,6 +283,24 @@ async fn folder_probe_rejects_conflicts_without_creating_user_folders() {
     assert_eq!(fs::read_dir(root).unwrap().count(), 1);
     assert_eq!(fs::read_to_string(occupied).unwrap(), "original");
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn folder_probe_uses_parent_device_and_rejects_dangling_symlinks() {
+    use std::os::unix::fs::{MetadataExt, symlink};
+    let (tmp, _, app) = setup();
+    let path = dir(&tmp);
+    assert_eq!(
+        engine::volume(&path.join("new")).unwrap(),
+        tmp.path().metadata().unwrap().dev().to_string()
+    );
+    symlink(tmp.path().join("offline"), &path).unwrap();
+    let request =
+        json!({"action":"checkDir","accountId":"0","generation":1,"dir":path.join("new")});
+    assert!(app.call(request).await.is_err());
+    assert!(!tmp.path().join("offline").exists());
+}
+
 #[tokio::test]
 async fn confirmation_separates_known_queued_and_in_batch_duplicates_and_checks_reserve() {
     let (tmp, remote, app) = setup();

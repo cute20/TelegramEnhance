@@ -1,0 +1,61 @@
+name: telegram-enhance
+arch: amd64
+platform: linux
+version: "${APP_VERSION}"
+release: "1"
+section: net
+priority: optional
+maintainer: TelegramEnhance <cute20@users.noreply.github.com>
+homepage: https://github.com/cute20/TelegramEnhance
+license: Apache-2.0
+description: |
+  Telegram resource library and download manager
+  Browse posts, save media and manage subscriptions from a local browser.
+depends:
+  - libc6 (>= 2.35)
+  - xdg-utils
+  - libglib2.0-bin
+  - libsecret-tools
+  - gnome-keyring
+  - zenity
+contents:
+  - src: target/x86_64-unknown-linux-gnu/release/telegram-enhance
+    dst: /usr/lib/telegram-enhance/telegram-enhance
+    file_info:
+      mode: 0755
+  - src: /usr/lib/telegram-enhance/telegram-enhance
+    dst: /usr/bin/telegram-enhance
+    type: symlink
+    file_info:
+      mode: 0777
+  - src: target/ubuntu/package/libtdjson.so
+    dst: /usr/lib/telegram-enhance/libtdjson.so
+    file_info: &readonly
+      mode: 0644
+  - src: ui/dist/index.html
+    dst: /usr/lib/telegram-enhance/ui/index.html
+    file_info: *readonly
+  - src: ui/dist/assets/*
+    dst: /usr/lib/telegram-enhance/ui/assets/
+    file_info: *readonly
+  - src: packaging/ubuntu/telegram-enhance.desktop
+    dst: /usr/share/applications/telegram-enhance.desktop
+    file_info: *readonly
+  - src: packaging/ubuntu/telegram-enhance.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/telegram-enhance.svg
+    file_info: *readonly
+  - src: LICENSE
+    dst: /usr/share/doc/telegram-enhance/copyright
+    file_info: *readonly
+  - src: target/ubuntu/package/LICENSE
+    dst: /usr/share/doc/telegram-enhance/LICENSE-prebuilt-tdlib
+    file_info: *readonly
+  - src: NOTICE.md
+    dst: /usr/share/doc/telegram-enhance/NOTICE.md
+    file_info: *readonly
+  - src: README.md
+    dst: /usr/share/doc/telegram-enhance/README.md
+    file_info: *readonly
+  - src: API.md
+    dst: /usr/share/doc/telegram-enhance/API.md
+    file_info: *readonly

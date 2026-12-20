@@ -57,7 +57,7 @@ impl Native {
         static NATIVE: OnceLock<Arc<Native>> = OnceLock::new();
         static START: Mutex<()> = Mutex::new(());
         let _lock = START.lock().unwrap();
-        let path = path.canonicalize().context("找不到 tdjson.dll。")?;
+        let path = path.canonicalize().context("找不到 TDLib 原生库。")?;
         if let Some(lib) = NATIVE.get() {
             ensure!(lib.path == path, "TDLib 已从不同目录加载。");
             return Ok(lib.clone());

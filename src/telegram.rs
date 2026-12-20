@@ -134,7 +134,7 @@ impl Telegram {
     fn native(&self) -> Result<&Arc<Native>> {
         self.native
             .as_ref()
-            .context("无法加载 Windows x64 TDLib，请检查 tdjson.dll 与运行库，修复后重启应用。")
+            .context("无法加载 TDLib，请检查程序目录中的原生库和系统依赖，修复后重启应用。")
     }
 
     pub fn status(&self) -> Value {
@@ -164,6 +164,7 @@ impl Telegram {
             .or_else(|| state.warning.clone())
             .or(auth.error.clone());
         json!({
+            "platform":std::env::consts::OS,
             "nativeLoaded":self.native.is_some(),"nativeVersion":self.native.as_ref().map_or("",|n|n.version.as_str()),
             "accountId":if auth.ready(){auth.account.clone()}else{None},"generation":generation,
             "authorized":auth.ready(),"online":auth.connection=="READY" && auth.ready(),
@@ -396,7 +397,8 @@ impl Telegram {
             "database_directory":directory.join("database"),"files_directory":directory.join("cache"),
             "database_encryption_key":config.key,"use_file_database":true,"use_chat_info_database":true,
             "use_message_database":true,"use_secret_chats":false,"api_id":config.api_id,"api_hash":config.api_hash,
-            "system_language_code":"zh-hans","device_model":"Telegram 资源台","system_version":"Windows",
+            "system_language_code":"zh-hans","device_model":"Telegram 资源台",
+            "system_version":if cfg!(windows) { "Windows" } else { "Linux" },
             "application_version":env!("CARGO_PKG_VERSION"),
         })).await?;
         suspended.wait(Duration::from_secs(10)).await?;

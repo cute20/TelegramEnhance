@@ -6,6 +6,7 @@
 /ui/dist/
 /ui/*.tsbuildinfo
 /out/
+/out-ubuntu/
 *.redb
 *.redb-*
 *.dpapi

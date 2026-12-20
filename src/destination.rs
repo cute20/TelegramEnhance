@@ -46,14 +46,16 @@ fn destination(root: &Path, dir: &str) -> Result<PathBuf> {
         "不能保存到应用数据目录，请另选位置。"
     );
     // A missing child may be created later. Distinguish it from a file
-    // or an inaccessible intermediate component; never overwrite either.
+    // or a dangling symlink; neither is a usable destination.
     for p in path.ancestors().take_while(|p| *p != parent) {
-        ensure!(
-            !p.try_exists()
-                .with_context(|| format!("无法访问 {}，请检查目录权限。", p.display()))?,
-            "{} 不是可用目录，请更换保存位置。",
-            p.display()
-        );
+        match fs::symlink_metadata(p) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(e)
+                    .with_context(|| format!("无法访问 {}，请检查目录权限。", p.display()));
+            }
+            Ok(_) => anyhow::bail!("{} 不是可用目录，请更换保存位置。", p.display()),
+        }
     }
     Ok(path)
 }
@@ -129,7 +131,7 @@ impl App {
             Ok(est)
         })?;
         let reserve = self.prefs()?.reserve_mb * 1024 * 1024;
-        let same = volume(&dir) == volume(&self.root);
+        let same = volume(&dir)? == volume(&self.root)?;
         // The cache and final file can coexist. Estimate the peak for a serial
         // queue. The worker rechecks actual concurrent demand for each file.
         let target_need = estimate
@@ -242,11 +244,8 @@ impl Drop for Staged {
 impl Staged {
     fn copy(&mut self, src: &Path, dest: &Path, len: u64, expected: &str) -> Result<()> {
         engine::valid_regular(src)?;
-        let mut input = fs::File::open(src)?.take(len);
-        let mut out = fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(dest)?;
+        let mut input = engine::open_part(src, fs::OpenOptions::new().read(true))?.take(len);
+        let mut out = engine::open_part(dest, fs::OpenOptions::new().create_new(true).write(true))?;
         self.paths.push(dest.to_owned());
         let mut hash = Sha256::new();
         let mut buf = vec![0; 1024 * 1024];

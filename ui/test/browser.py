@@ -14,7 +14,7 @@ TOKEN = "test-session"
 now = int(time())
 prefs = dict(dir=r"D:\Downloads", dup="skip", parallel=3, reserveMb=1024, cacheMb=512)
 status = dict(
-    stage="DISCONNECTED", nativeLoaded=True, nativeVersion="1", apiId=None, hasApiHash=False,
+    platform="linux", stage="DISCONNECTED", nativeLoaded=True, nativeVersion="1", apiId=None, hasApiHash=False,
     accountId=None, generation=0, authorized=False, online=False, displayName=None,
     proxy=dict(type="SYSTEM", host="", port=0, username="", hasPassword=False),
     prefs=prefs, version="2.0", summary=dict(active=0, attention=0)
@@ -193,6 +193,7 @@ def flows(page):
     click = lambda text: button(text).first.click()
     page.goto(ORIGIN)
     page.get_by_text("当前标签页没有本机访问凭证", exact=False).wait_for()
+    assert ".exe" not in page.locator("body").inner_text()
     assert not calls
     page.goto(ORIGIN + "/index.html#token=" + TOKEN)
     page.get_by_label("API ID").wait_for()
@@ -201,6 +202,8 @@ def flows(page):
     page.get_by_label("API ID").fill("1234")
     page.get_by_label("API Hash").fill("0" * 32)
     click("下一步")
+    page.get_by_text("https_proxy", exact=False).wait_for()
+    screen(page, "linux-proxy")
     page.get_by_label("联网方式").select_option("DIRECT")
     click("测试连接")
     page.get_by_text("使用直连", exact=False).wait_for()

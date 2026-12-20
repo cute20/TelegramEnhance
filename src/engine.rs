@@ -39,9 +39,11 @@ struct Work {
     key: String,
 }
 fn safe_name(name: &str) -> String {
-    let name = name
-        .chars()
-        .take(160)
+    // On Linux, shorten the stem after splitting off the extension in publish.
+    let chars = name.chars();
+    #[cfg(not(target_os = "linux"))]
+    let chars = chars.take(160);
+    let name = chars
         .map(|c| {
             if c.is_control() || r#"\/:*?"<>|"#.contains(c) {
                 '_'
@@ -86,6 +88,29 @@ pub(crate) fn valid_regular(path: &Path) -> Result<()> {
     }
     Ok(())
 }
+// Check the opened handle before reading or truncating a resumed download.
+// A path-only check leaves a race if a directory entry is swapped meanwhile.
+pub(crate) fn open_part(path: &Path, options: &mut fs::OpenOptions) -> Result<fs::File> {
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::fs::OFlags;
+        use std::os::unix::fs::OpenOptionsExt;
+        options
+            .mode(0o600)
+            .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32);
+    }
+    let file = options.open(path)?;
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = file.metadata()?;
+        ensure!(
+            metadata.is_file() && metadata.nlink() == 1,
+            "临时文件不是普通文件或有其他链接，已停止读写"
+        );
+    }
+    Ok(file)
+}
 pub fn clean_parts(b: &Batch) {
     for f in b.files.iter().filter(|f| !f.done() && f.bytes > 0) {
         let path = temp(Path::new(&b.task.dir), f);
@@ -101,7 +126,7 @@ fn hex(h: Sha256) -> String {
 }
 fn hash_prefix(path: &Path, len: u64) -> Result<Sha256> {
     valid_regular(path)?;
-    let mut input = fs::File::open(path)?.take(len);
+    let mut input = open_part(path, fs::OpenOptions::new().read(true))?.take(len);
     let mut hash = Sha256::new();
     let mut buf = vec![0; BLOCK as usize];
     while input.limit() > 0 {
@@ -134,11 +159,19 @@ fn publish(
         .map(|x| format!(".{}", x.to_string_lossy()))
         .unwrap_or_default();
     for i in 0..100000 {
-        let dest = root.join(if i == 0 {
-            name.into()
+        let suffix = if i == 0 {
+            String::new()
         } else {
-            format!("{stem} ({i}){ext}")
-        });
+            format!(" ({i})")
+        };
+        // ext4 limits each component to 255 bytes, not 255 Unicode characters.
+        #[cfg(target_os = "linux")]
+        let (stem, ext) = {
+            let limit = 255 - suffix.len();
+            let ext = &ext[..ext.floor_char_boundary(limit - 4)];
+            (&stem[..stem.floor_char_boundary(limit - ext.len())], ext)
+        };
+        let dest = root.join(format!("{stem}{suffix}{ext}"));
         if dest.try_exists()? {
             continue;
         }
@@ -168,7 +201,17 @@ fn publish(
             }
             return Err(failure.into());
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            use rustix::fs::{CWD, RenameFlags, renameat_with};
+            // A hard-link followed by unlink can leave both files after a crash.
+            match renameat_with(CWD, part, CWD, &dest, RenameFlags::NOREPLACE) {
+                Ok(()) => return Ok(dest),
+                Err(rustix::io::Errno::EXIST) => continue,
+                Err(e) => return Err(std::io::Error::from(e).into()),
+            }
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         match fs::hard_link(part, &dest) {
             Ok(()) => {
                 fs::remove_file(part)?;
@@ -180,13 +223,20 @@ fn publish(
     }
     bail!("同名文件过多，请更换目录")
 }
-pub(crate) fn volume(path: &Path) -> String {
+#[cfg(unix)]
+pub(crate) fn volume(path: &Path) -> Result<String> {
+    use std::os::unix::fs::MetadataExt;
+    // Every absolute Unix path starts with '/', even on a different disk.
+    Ok(fs::metadata(existing(path)?)?.dev().to_string())
+}
+#[cfg(not(unix))]
+pub(crate) fn volume(path: &Path) -> Result<String> {
     let s = path.to_string_lossy();
-    Path::new(s.strip_prefix(r"\\?\").unwrap_or(&s))
+    Ok(Path::new(s.strip_prefix(r"\\?\").unwrap_or(&s))
         .components()
         .next()
         .map(|p| p.as_os_str().to_string_lossy().to_lowercase())
-        .unwrap_or_default()
+        .unwrap_or_default())
 }
 fn claim_space(
     active: &HashMap<String, Running>,
@@ -202,13 +252,16 @@ fn claim_space(
         .chain([(dir, bytes)])
     {
         for path in [target, root] {
-            let n = needs.entry(volume(path)).or_default();
+            let n = needs.entry(volume(path)?).or_default();
             *n = n.saturating_add(len)
         }
     }
     for (where_, path) in [("下载目录", dir), ("缓存目录", root)] {
         let have = free(path)?;
-        let need = needs[&volume(path)].saturating_add(reserve);
+        let need = needs
+            .get(&volume(path)?)
+            .context("存储设备已改变，请检查磁盘后重试。")?
+            .saturating_add(reserve);
         if need > have {
             return Ok(Some(format!(
                 "{where_} {} 可用 {} MB，需要 {} MB（含预留），还差 {} MB。释放空间后会自动检查。",
@@ -591,7 +644,7 @@ impl App {
                 windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
             );
         }
-        let mut out = open.open(&part)?;
+        let mut out = open_part(&part, &mut open)?;
         #[cfg(windows)]
         {
             use std::os::windows::io::AsRawHandle;
@@ -742,5 +795,50 @@ impl App {
             tx.del("publishing", &w.key)?;
             b.save(tx)
         })
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests {
+    use super::*;
+    use std::os::unix::fs::{MetadataExt, symlink};
+
+    #[test]
+    fn resume_refuses_links_before_truncating_the_part() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("original");
+        let part = dir.path().join("download.part");
+        fs::write(&other, b"original").unwrap();
+        symlink(&other, &part).unwrap();
+        assert!(open_part(&part, fs::OpenOptions::new().write(true)).is_err());
+        fs::remove_file(&part).unwrap();
+        fs::hard_link(&other, &part).unwrap();
+        assert!(open_part(&part, fs::OpenOptions::new().write(true)).is_err());
+        assert_eq!(fs::read(other).unwrap(), b"original");
+    }
+
+    #[test]
+    fn collision_during_publish_keeps_both_long_utf8_filenames_valid() {
+        let dir = tempfile::tempdir().unwrap();
+        let part = dir.path().join("download.part");
+        let mut file =
+            open_part(&part, fs::OpenOptions::new().create_new(true).write(true)).unwrap();
+        assert_eq!(file.metadata().unwrap().mode() & 0o077, 0);
+        file.write_all(b"new").unwrap();
+        drop(file);
+        let name = format!("{}.mp4", "新".repeat(180));
+        let mut existing = None;
+        let saved = publish(&part, &safe_name(&name), |dest| {
+            if existing.is_none() {
+                fs::write(dest, b"original")?;
+                existing = Some(dest.to_owned());
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert!(saved.to_str().unwrap().ends_with(" (1).mp4"));
+        assert_eq!(fs::read(existing.unwrap()).unwrap(), b"original");
+        assert_eq!(fs::read(saved).unwrap(), b"new");
+        assert!(!part.exists());
     }
 }

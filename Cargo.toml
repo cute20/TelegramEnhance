@@ -23,9 +23,14 @@ tokio = { version="1", features=["full"] }
 tower-http = { version="0.6", features=["fs"] }
 url = "2"
 uuid = { version="1", features=["v4"] }
+tempfile = "3"
+
+[target.'cfg(windows)'.dependencies]
 windows-sys = { version="0.61", features=["Win32_Foundation","Win32_Security_Cryptography","Win32_System_Registry","Win32_Storage_FileSystem","Win32_UI_WindowsAndMessaging"] }
 
-tempfile = "3"
+[target.'cfg(target_os = "linux")'.dependencies]
+chacha20poly1305 = "0.10"
+rustix = { version="1", features=["fs", "process"] }
 
 [profile.release]
 strip = true

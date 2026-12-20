@@ -14,6 +14,7 @@ export interface Preferences {
   cacheMb: number
 }
 export interface Status {
+  platform: string
   pendingWrite?: { action: 'create' | 'saveRule'; operationId: string } | null
   backgroundError?: string | null
   nativeLoaded: boolean

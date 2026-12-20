@@ -180,8 +180,8 @@ function command(action: 'auth' | 'resend' | 'disconnect' | 'logout') {
       </div>
       <small>当前连接 · {{ current.effectiveProxy || '等待确认' }} · API ID {{ current.apiId }}</small>
     </template>
-    <div class="alert" role="alert" v-if="!current.nativeLoaded">
-      未加载 TDLib，请检查程序目录中的 tdjson.dll 和运行库。
+    <div class="alert" role="alert" v-if="!current.nativeLoaded && !current.error">
+      未加载 TDLib，请检查本机安装包是否完整。
     </div>
     <div v-if="current.error" class="alert multiline" role="alert">{{ current.error }}</div>
     <form v-if="step === 1" class="stack" @submit.prevent="next">
@@ -219,14 +219,17 @@ function command(action: 'auth' | 'resend' | 'disconnect' | 'logout') {
         <label class="field"
           >联网方式
           <select v-model="draft.type">
-            <option value="SYSTEM">使用系统代理</option>
+            <option value="SYSTEM">{{ current.platform === 'linux' ? '使用环境变量代理' : '使用系统代理' }}</option>
             <option value="DIRECT">直连</option>
             <option value="SOCKS5">SOCKS5</option>
             <option value="HTTP">HTTP 代理</option>
           </select>
         </label>
         <p class="sub" v-if="draft.type === 'SYSTEM'">
-          读取 Windows 当前用户的手动代理。不修改系统设置。未启用手动代理时使用直连。
+          <template v-if="current.platform === 'linux'">
+            依次读取 https_proxy、http_proxy、all_proxy，也支持大写。未设置时直连。代理需要登录时，请手动填写。
+          </template>
+          <template v-else>读取当前用户的手动代理，未启用时直连。不会修改系统设置。</template>
         </p>
         <template v-if="custom">
           <div class="grid">

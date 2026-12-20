@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=TelegramEnhance
+Name[zh_CN]=Telegram 资源台
+Comment=Browse Telegram posts and manage media downloads
+Comment[zh_CN]=浏览主帖和评论，管理下载与自动订阅
+Exec=/usr/bin/telegram-enhance
+Icon=telegram-enhance
+Terminal=false
+Categories=Network;FileTransfer;
+Keywords=Telegram;Download;Media;
+Keywords[zh_CN]=Telegram;下载;订阅;资源台;

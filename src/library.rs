@@ -531,7 +531,7 @@ impl App {
                 "文件已变化或位置无法访问，请刷新后重试。"
             );
             self.current(s)?;
-            locate(&receipt.path)?;
+            locate(&receipt.path).await?;
             return Ok(json!({"ok":true}));
         }
         let expected = fingerprint(&receipt);
@@ -616,7 +616,7 @@ impl App {
                     "该批次保存的文件已变化或位置无法访问。"
                 );
                 self.current(s)?;
-                locate(&path.path)?;
+                locate(&path.path).await?;
                 Ok(json!({"ok":true}))
             }
             "locate" | "verify" => self.local_action(s, action, required(v, "id")?).await,
@@ -653,7 +653,7 @@ impl App {
 }
 
 #[cfg(windows)]
-fn locate(path: &str) -> Result<()> {
+async fn locate(path: &str) -> Result<()> {
     let system =
         PathBuf::from(std::env::var_os("SystemRoot").context("找不到 Windows 系统目录。")?);
     ensure!(system.is_absolute(), "系统目录不可用。");
@@ -664,9 +664,66 @@ fn locate(path: &str) -> Result<()> {
         .context("无法打开资源管理器。")?;
     Ok(())
 }
-#[cfg(not(windows))]
-fn locate(_: &str) -> Result<()> {
-    bail!("仅 Windows 支持定位文件。")
+#[cfg(target_os = "linux")]
+fn show_items_argument(path: &Path) -> Result<String> {
+    let uri = url::Url::from_file_path(path).map_err(|_| anyhow::anyhow!("文件路径无效。"))?;
+    // gdbus parses this argument as a GVariant string array. A filename may
+    // contain quotes even after conversion to a file URI.
+    Ok(format!("['{}']", uri.as_str().replace('\'', "%27")))
+}
+
+#[cfg(target_os = "linux")]
+async fn locate(path: &str) -> Result<()> {
+    use std::{process::Stdio, time::Duration};
+    use tokio::{process::Command, time::timeout};
+
+    async fn launch(program: &str, args: &[&str]) -> bool {
+        let mut cmd = Command::new(program);
+        cmd.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        matches!(timeout(Duration::from_secs(5), cmd.status()).await, Ok(Ok(s)) if s.success())
+    }
+
+    let path = Path::new(path);
+    let uris = show_items_argument(path)?;
+    if launch(
+        "/usr/bin/gdbus",
+        &[
+            "call",
+            "--session",
+            "--dest",
+            "org.freedesktop.FileManager1",
+            "--object-path",
+            "/org/freedesktop/FileManager1",
+            "--method",
+            "org.freedesktop.FileManager1.ShowItems",
+            &uris,
+            "''",
+        ],
+    )
+    .await
+    {
+        return Ok(());
+    }
+    // Some desktop environments do not implement ShowItems. Only open the
+    // containing directory, never run the downloaded file itself.
+    let folder = path
+        .parent()
+        .and_then(Path::to_str)
+        .context("文件路径无效。")?;
+    ensure!(
+        launch("/usr/bin/gio", &["open", folder]).await,
+        "无法打开文件管理器，请在桌面环境中查看文件位置。"
+    );
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+async fn locate(_: &str) -> Result<()> {
+    bail!("此系统不支持定位文件。")
 }
 
 fn safe_scan(v: &V) -> bool {
@@ -924,6 +981,14 @@ mod tests {
     use super::*;
     use crate::store::Store;
     use std::{collections::VecDeque, sync::Arc};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn file_manager_gets_one_absolute_uri_even_for_special_characters() {
+        let arg = show_items_argument(Path::new("/tmp/a b'c#d?.mp4")).unwrap();
+        assert_eq!(arg, "['file:///tmp/a%20b%27c%23d%3F.mp4']");
+        assert!(show_items_argument(Path::new("relative.txt")).is_err());
+    }
 
     fn media(id: &str) -> V {
         json!({"id":id,"uniqueId":format!("source{id}"),"messageId":id,"size":4,

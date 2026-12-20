@@ -456,7 +456,7 @@ impl App {
                 )
                 .await?;
             ensure!(text(&reply, "botId") == source, "与原机器人不一致");
-            telegram::protect(entry.as_bytes())?
+            telegram::protect(&self.root, entry.as_bytes())?
         } else {
             vec![]
         };
@@ -793,7 +793,7 @@ impl App {
                 )
                 .await?;
             ensure!(text(&result, "botId") == b.bot_id, "与原机器人不一致");
-            secret = Some(telegram::protect(entry.as_bytes())?);
+            secret = Some(telegram::protect(&self.root, entry.as_bytes())?);
         }
         let out = self.write(s, |tx| {
             let mut b: Batch = tx.need("batch", id)?;

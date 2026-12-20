@@ -2,6 +2,7 @@
 
 ## Changes in 2.2
 
+- `status.platform` identifies the host (`windows` or `linux`). The `SYSTEM` proxy mode reads Windows user settings or Linux proxy environment variables on the host.
 - For `create` or `saveRule`, send `trackResult:true` with the operation ID. Success includes `deliveryId`. Call `acknowledge {operationId}` after observing the result. If delivery fails, use `lookup {operationId,trackResult:true}` or check `status.pendingWrite` on reopening. Acknowledgment returns `{id,rule}` when the original item is present. An outstanding operation prevents another tracked submission for that account.
 - `rules {candidate}` checks an exact match and overlaps. `rules {issuesOnly:true}` returns unresolved source issues. Rules report `lastCheck`, `checkPending` and `rateLimited`. A manual check covers one page. Use complete #tags and substring keywords, separated by spaces.
 - Task file rows include `hasSource`, `local`, `replacementId` when applicable. `taskAction {op:"source"|"redownload",id,fileId}` verifies the original source or creates a replacement for a confirmed missing file. A repeated request reuses its replacement. For stationary task pages, send the returned `validator` as `ifUnchanged` to allow an `{unchanged:true}` response.

@@ -129,7 +129,7 @@ export async function api<T = { ok: true }>(
   input: object = {},
   signal?: AbortSignal,
 ): Promise<T> {
-  if (!token) throw new Error('请双击 TelegramEnhance.exe 打开资源台，获取有效的本机访问凭证。')
+  if (!token) throw new Error('请从本机重新打开「Telegram 资源台」，获取有效的访问凭证。')
   const guarded = !publicActions.has(action)
   const { accountId, generation } = status.value ?? {}
   if (guarded && (!accountId || !connected.value)) throw new Error('当前账号未连接，请先在设置中登录。')
@@ -159,7 +159,7 @@ export async function api<T = { ok: true }>(
   if (!response.ok)
     throw new Error(
       data?.error ||
-        (response.status === 401 ? '本机访问凭证已失效，请双击 TelegramEnhance.exe 重新打开。' : '操作未完成，请重试。'),
+        (response.status === 401 ? '本机访问凭证已失效，请从本机重新打开「Telegram 资源台」。' : '操作未完成，请重试。'),
     )
   return data as T
 }

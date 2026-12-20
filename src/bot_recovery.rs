@@ -181,7 +181,7 @@ pub async fn recover(app: &App, s: &Session, job: &Batch) -> Result<()> {
     let bot = job.bot_id.as_str();
     let mut found = Matches::collect(&job.files, bot)?;
     let mut response = {
-        let bytes = unprotect(&job.entry)?;
+        let bytes = unprotect(&app.root, &job.entry)?;
         let entry = std::str::from_utf8(&bytes).context("已保存的资源入口无法读取")?;
         claim
             .request(json!({"action":"bot","step":"recover","source":bot,"entry":entry}))
@@ -364,7 +364,7 @@ mod tests {
             let s = remote.session()?;
             let batch=app.write(&s,|tx|{
                 let v=json!({"operationId":"sample","dir":tmp.path().join("sample"),"title":"sample","dup":"skip","media":[media("old1","b"),media("old2","c")]});
-                let t=crate::tasks::create(tx,&v,None,crate::telegram::protect(b"sample-entry")?)?;
+                let t=crate::tasks::create(tx,&v,None,crate::telegram::protect(&app.root,b"sample-entry")?)?;
                 let mut b:Batch=tx.need("batch",&t.id)?;
                 b.recovering=true;
                 b.files[0].bytes=11;

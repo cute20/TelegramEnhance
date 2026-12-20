@@ -1,15 +1,32 @@
 # Telegram 资源台 · Rust 下载版
 
-适用于 Windows x64。本机服务使用 Rust 和 TDLib，页面使用 Vue 3。支持资源库、单次下载、频道或主帖订阅、机器人采集、下载队列与断点恢复。应用沿用 Rust 版的本机账号和任务，不导入 Java 版的历史数据库。
+支持 Windows x64 和 Ubuntu 桌面版 amd64。本机服务使用 Rust 和 TDLib，页面使用 Vue 3。支持资源库、单次下载、频道或主帖订阅、机器人采集、下载队列与断点恢复。
 
 ## 使用
 
-- 已有发布包时，双击 `TelegramEnhance.exe`。从源码构建后，它位于 `out\TelegramEnhance.exe`。可以给它创建桌面快捷方式。移动程序时请复制整个 `out` 文件夹，保留同级的 `tdjson.dll`、`ui` 和许可文件。
+### Windows x64
+
+双击 `out\TelegramEnhance.exe`。移动程序时请复制整个 `out` 文件夹，保留同级的 `tdjson.dll`、`ui` 和许可文件。账号和任务保存在与 `out` 同级的 `local`，敏感设置由当前 Windows 用户的 DPAPI 保护。
+
+### Ubuntu 桌面版 amd64
+
+面向 Ubuntu 22.04 及以上版本的 Intel 或 AMD 64 位桌面。只需把一个 `.deb` 文件复制到 Ubuntu，在它所在的文件夹打开终端。以下示例使用 2.2.1 版，更新时请替换为实际文件名。
+
+```bash
+sudo apt install ./telegram-enhance_2.2.1-1_amd64.deb
+```
+
+安装后在应用菜单搜索「Telegram 资源台」或「TelegramEnhance」，也可在普通用户的终端运行 `telegram-enhance`。首次使用要在 Ubuntu 上单独登录 Telegram，并允许应用访问已解锁的桌面密钥环。此包需要图形桌面和浏览器，未面向无桌面的服务器。
+
+应用数据默认保存在 `~/.local/share/telegram-enhance`。若设置了绝对路径 `XDG_DATA_HOME`，则使用该目录下的 `telegram-enhance`。请保留对应的桌面密钥环条目。选择环境变量代理时，程序依次读取 `https_proxy`、`http_proxy`、`all_proxy`，也识别同名大写变量。需要认证的代理请在设置中手动填写。
+
+### 两个平台通用
+
 - 日常运行不需要安装 Rust、Node.js 或 Java。首次从 Git 获取源码时，请先按照下方说明构建。版本号见「设置 → 本机服务」。
 - 启动程序在回环地址使用随机端口打开浏览器。需要新标签页时再次启动，已有后台会复用。不要把启动链接或运行标记分享给别人。不要用固定端口或直接打开打包后的 HTML。
-- 第一次使用需配置自己的 Telegram API ID、API Hash，选择联网方式并完成账号验证。应用只保存当前 Windows 用户可解密的敏感配置。使用时请遵守 Telegram 的使用条件和来源权限。
+- 第一次使用需配置自己的 Telegram API ID、API Hash，选择联网方式并完成账号验证。使用时请遵守 Telegram 的使用条件和来源权限。
 - 关闭网页后下载仍继续。请在应用中使用「退出应用」安全结束后台。正常退出保留账号和任务。断开不会注销。注销将需要重新登录。
-- 当前发布目录随项目携带时，运行数据在 `local`。默认放在可执行文件所在目录的上一级的 `local` 子目录。通过命令行参数 `--home "D:\MyTelegramDesk"` 可指定独立的可写目录，`--no-browser` 可关闭自动打开网页。不要指向旧项目的数据根目录。重新构建与更新时保留自己的数据目录。
+- `--home` 可指定独立的可写数据目录，Ubuntu 上应使用当前用户所有、权限为 700 的目录。`--no-browser` 可关闭自动打开网页。请勿在两个系统间复制登录数据，也不要指向旧 Java 项目的数据目录。
 
 ## 下载与订阅
 
@@ -40,13 +57,16 @@
 
 源码构建需要 Windows x64 Rust stable、Node.js 22.12+ 和 pnpm 11。使用 GNU 工具链需提供兼容的汇编和链接工具，使用 MSVC 需安装 C++ 构建工具和 Windows SDK。
 
-**制作发布包**时，在仓库根目录双击 `build.cmd`，或在 PowerShell 中执行以下命令。首次构建会下载并校验 TDLib，后续构建复用校验通过的本机文件。脚本会构建页面、运行测试并将发布文件放在 `out`。更新前先在「设置」中退出正在运行的应用。构建会保留 `local`。
+两个打包命令都在 Windows 上运行，在项目根目录双击对应脚本即可。
 
-```powershell
-.\build.cmd
-```
+| 目标平台 | 命令 | 产物 |
+| --- | --- | --- |
+| Windows x64 | `.\build.cmd` | `out\TelegramEnhance.exe` 和同目录的运行文件 |
+| Ubuntu 桌面版 amd64 | `.\build-ubuntu.cmd` | `out-ubuntu\telegram-enhance_<版本>-1_amd64.deb` |
 
-**开发运行**。首次准备开发资源，或修改了前端代码后，执行第一行。仅修改 Rust 代码时直接执行第二行。Cargo 会编译并启动开发版，和发布版共用当前目录下的 `local`。需要独立测试时可使用 `cargo run --locked -- --home "D:\TestDesk"`。
+Windows 构建会运行测试。更新前先在「设置」中退出正在运行的 Windows 应用。Ubuntu 构建通过 rustup 添加 Linux 编译目标，下载并校验 Zig、[cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild)、[nFPM](https://nfpm.goreleaser.com/docs/configuration/) 和 Linux 版 TDLib。构建工具缓存在 `target\ubuntu`，无需安装 Ubuntu、WSL 或 Docker。交叉编译过程不运行 Ubuntu 程序，也不会更新 Windows 发布目录。
+
+**Windows 开发运行**。首次准备开发资源，或修改了前端代码后，执行第一行。仅修改 Rust 代码时直接执行第二行。Cargo 会编译并启动开发版，和发布版共用当前目录下的 `local`。需要独立测试时可使用 `cargo run --locked -- --home "D:\TestDesk"`。
 
 ```powershell
 .\build.cmd -PrepareOnly

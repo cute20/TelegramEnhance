@@ -5,11 +5,24 @@ use serde_json::{Value, json};
 use std::{fs, io::Write, path::Path};
 use uuid::Uuid;
 
-pub fn protect(data: &[u8]) -> Result<Vec<u8>> {
+#[cfg(target_os = "linux")]
+#[path = "linux_secrets.rs"]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::{protect, unprotect};
+
+#[cfg(target_os = "linux")]
+const SETTINGS: &str = "telegram.secret";
+#[cfg(not(target_os = "linux"))]
+const SETTINGS: &str = "telegram.dpapi";
+
+#[cfg(not(target_os = "linux"))]
+pub fn protect(_root: &Path, data: &[u8]) -> Result<Vec<u8>> {
     dpapi(data, true)
 }
 
-pub fn unprotect(data: &[u8]) -> Result<Vec<u8>> {
+#[cfg(not(target_os = "linux"))]
+pub fn unprotect(_root: &Path, data: &[u8]) -> Result<Vec<u8>> {
     dpapi(data, false)
 }
 
@@ -63,9 +76,9 @@ fn dpapi(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn dpapi(_: &[u8], _: bool) -> Result<Vec<u8>> {
-    bail!("此版本只支持 Windows 当前用户凭据保护。")
+    bail!("此平台暂不支持凭据保护。")
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -87,15 +100,50 @@ impl Default for Config {
     }
 }
 
+fn read_settings(root: &Path) -> Result<Option<Vec<u8>>> {
+    match fs::read(root.join(SETTINGS)) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => bail!("无法读取已保存的 Telegram 设置。"),
+    }
+}
+
+fn write_settings(root: &Path, sealed: &[u8]) -> Result<()> {
+    let temp = root.join(format!("telegram-{}.tmp", Uuid::new_v4()));
+    let mut options = fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .context("无法写入 Telegram 设置目录。")?;
+    let written = file.write_all(sealed).and_then(|_| file.sync_all());
+    drop(file);
+    if written
+        .and_then(|_| fs::rename(&temp, root.join(SETTINGS)))
+        .is_err()
+    {
+        let _ = fs::remove_file(temp);
+        bail!("无法保存 Telegram 设置，原设置已保留。");
+    }
+    Ok(())
+}
+
 impl Config {
     pub fn load(root: &Path) -> Result<Self> {
-        let data = match fs::read(root.join("telegram.dpapi")) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(_) => bail!("无法读取已保存的 Telegram 设置。"),
+        let Some(data) = read_settings(root)? else {
+            return Ok(Self::default());
         };
-        let config: Self = serde_json::from_slice(&unprotect(&data)?)
-            .context("Telegram 设置损坏，未覆盖原设置。")?;
+        #[cfg(target_os = "linux")]
+        let plaintext = linux::open_settings(&data)?;
+        #[cfg(not(target_os = "linux"))]
+        let plaintext = unprotect(root, &data)?;
+        let config: Self =
+            serde_json::from_slice(&plaintext).context("Telegram 设置损坏，未覆盖原设置。")?;
         ensure!(
             STANDARD.decode(&config.key).is_ok_and(|k| k.len() == 32),
             "Telegram 会话密钥无效。"
@@ -104,20 +152,16 @@ impl Config {
     }
 
     pub fn save(&self, root: &Path) -> Result<()> {
-        let sealed = protect(&serde_json::to_vec(self)?)?;
+        let plaintext = serde_json::to_vec(self)?;
         fs::create_dir_all(root).context("无法创建 Telegram 设置目录。")?;
-        let temp = root.join(format!("telegram-{}.tmp", Uuid::new_v4()));
-        let mut file = fs::File::create_new(&temp).context("无法写入 Telegram 设置目录。")?;
-        let written = file.write_all(&sealed).and_then(|_| file.sync_all());
-        drop(file);
-        if written
-            .and_then(|_| fs::rename(&temp, root.join("telegram.dpapi")))
-            .is_err()
+        #[cfg(target_os = "linux")]
         {
-            let _ = fs::remove_file(temp);
-            bail!("无法保存 Telegram 设置，原设置已保留。");
+            linux::save_settings(root, &plaintext)
         }
-        Ok(())
+        #[cfg(not(target_os = "linux"))]
+        {
+            write_settings(root, &protect(root, &plaintext)?)
+        }
     }
 
     pub fn updated(&self, input: &Value) -> Result<Self> {
@@ -184,7 +228,7 @@ impl Proxy {
                 });
             }
             "HTTP" | "SOCKS5" => (),
-            _ => bail!("请选择直连、Windows 系统代理、HTTP 或 SOCKS5。"),
+            _ => bail!("请选择直连、系统代理、HTTP 或 SOCKS5。"),
         }
         let host = input["host"].as_str().unwrap_or_default().trim();
         let host = host
@@ -283,6 +327,7 @@ impl Proxy {
     }
 }
 
+#[cfg(any(windows, test))]
 fn parse_system(enable: bool, server: &str, pac: &str) -> Result<Proxy> {
     ensure!(
         pac.trim().is_empty(),
@@ -366,9 +411,58 @@ fn system_proxy() -> Result<Proxy> {
     parse_system(enable, &text("ProxyServer")?, &text("AutoConfigURL")?)
 }
 
-#[cfg(not(windows))]
+#[cfg(any(target_os = "linux", test))]
+fn environment_proxy(get: impl Fn(&str) -> Option<std::ffi::OsString>) -> Result<Proxy> {
+    // TDLib uses a single proxy. Never silently bypass a configured proxy
+    // when the selected setting is malformed or uses an unsupported protocol.
+    let Some(raw) = [
+        "https_proxy",
+        "HTTPS_PROXY",
+        "http_proxy",
+        "HTTP_PROXY",
+        "all_proxy",
+        "ALL_PROXY",
+    ]
+    .into_iter()
+    .filter_map(get)
+    .find(|v| !v.is_empty()) else {
+        return Ok(Proxy::direct());
+    };
+    let server = raw
+        .to_str()
+        .context("代理环境变量不是有效的 UTF-8 文本。")?
+        .trim();
+    ensure!(
+        !server.contains('@'),
+        "系统代理含登录信息，请改用手动代理并填写用户名和密码。"
+    );
+    let (scheme, endpoint) = server.split_once("://").unwrap_or(("http", server));
+    let kind = match scheme.to_ascii_lowercase().as_str() {
+        "http" => "HTTP",
+        "socks5" => "SOCKS5",
+        _ => bail!("仅支持 HTTP 或 SOCKS5 代理，请检查代理环境变量。"),
+    };
+    let endpoint = endpoint.strip_suffix('/').unwrap_or(endpoint);
+    let (host, port) = endpoint
+        .rsplit_once(':')
+        .context("代理环境变量缺少端口。")?;
+    ensure!(
+        (!host.contains(':') || (host.starts_with('[') && host.ends_with(']')))
+            && !endpoint.chars().any(char::is_whitespace)
+            && port.bytes().all(|b| b.is_ascii_digit()),
+        "代理环境变量格式无效，请使用主机和端口，IPv6 地址需加方括号。"
+    );
+    Proxy::direct().updated(&json!({"type":kind,"host":host,"port":port}))
+}
+
+#[cfg(target_os = "linux")]
 fn system_proxy() -> Result<Proxy> {
-    bail!("系统代理仅支持 Windows。")
+    environment_proxy(|name| std::env::var_os(name))
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn system_proxy() -> Result<Proxy> {
+    bail!("此系统不支持自动读取代理，请选择直连、HTTP 或 SOCKS5。")
 }
 
 #[cfg(test)]
@@ -408,6 +502,55 @@ mod tests {
         assert_eq!(cfg.host, "::1");
         assert_eq!(cfg.kind, "SOCKS5");
         assert!(parse_system(true, "http://user:password@host:3128", "").is_err());
+    }
+
+    #[test]
+    fn linux_environment_selects_one_proxy_without_leaking_secrets() {
+        let read = |vars: &[(&str, &str)]| {
+            environment_proxy(|key| vars.iter().find(|v| v.0 == key).map(|v| v.1.into()))
+        };
+        assert!(read(&[]).unwrap().is_direct());
+        let proxy = read(&[
+            ("HTTPS_PROXY", "localhost:8080"),
+            ("https_proxy", "socks5://[::1]:1080/"),
+            ("http_proxy", "http://localhost:80"),
+        ])
+        .unwrap();
+        assert_eq!(
+            (proxy.kind.as_str(), proxy.host.as_str(), proxy.port),
+            ("SOCKS5", "::1", 1080)
+        );
+        for key in [
+            "https_proxy",
+            "HTTPS_PROXY",
+            "http_proxy",
+            "HTTP_PROXY",
+            "all_proxy",
+            "ALL_PROXY",
+        ] {
+            let proxy = read(&[(key, "http://proxy.local:3128/")]).unwrap();
+            assert_eq!(proxy.label(), "HTTP proxy.local:3128");
+        }
+        assert_eq!(
+            read(&[("https_proxy", ""), ("ALL_PROXY", "localhost:88")])
+                .unwrap()
+                .port,
+            88
+        );
+        for bad in [
+            "http://alice:secret@host:3128",
+            "https://secret:80",
+            "http://secret:80/path",
+            "http://secret",
+            "socks5://::1:1080",
+            "secret:0",
+            "secret:99999",
+        ] {
+            let err = read(&[("HTTPS_PROXY", bad), ("HTTP_PROXY", "localhost:3128")])
+                .err()
+                .expect("an invalid proxy must not fall back");
+            assert!(!err.to_string().contains("secret"));
+        }
     }
 
     #[cfg(windows)]

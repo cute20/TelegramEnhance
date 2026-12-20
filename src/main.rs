@@ -39,6 +39,11 @@ use std::{
 };
 use tower_http::services::ServeDir;
 
+#[cfg(windows)]
+const TDLIB: &str = "tdjson.dll";
+#[cfg(target_os = "linux")]
+const TDLIB: &str = "libtdjson.so";
+
 #[derive(Clone)]
 struct Server {
     app: Arc<App>,
@@ -106,14 +111,82 @@ fn open(url: &str) -> Result<()> {
                 .all(|c| c.is_ascii_alphanumeric() || ":./#=-".contains(c)),
         "无效的本机地址"
     );
+    #[cfg(windows)]
     std::process::Command::new("rundll32.exe")
         .args(["url.dll,FileProtocolHandler", url])
         .spawn()?;
+    #[cfg(target_os = "linux")]
+    {
+        use std::process::{Command, Stdio};
+        let mut opener = Command::new("/usr/bin/xdg-open")
+            .arg(url)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("无法打开浏览器，请安装 xdg-utils。")?;
+        std::thread::spawn(move || {
+            let _ = opener.wait();
+        });
+    }
     Ok(())
 }
+
+#[cfg(windows)]
+fn profile_dir(base: &Path) -> Result<PathBuf> {
+    Ok(base.parent().unwrap_or(base).join("local"))
+}
+
+#[cfg(target_os = "linux")]
+fn profile_dir(_: &Path) -> Result<PathBuf> {
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| {
+            std::env::home_dir()
+                .filter(|p| p.is_absolute())
+                .map(|p| p.join(".local/share"))
+        })
+        .context("无法确定用户数据目录，请通过 --home 指定。")?;
+    Ok(data.join("telegram-enhance"))
+}
+
+fn prepare_profile(root: &Path) -> Result<PathBuf> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder
+        .create(root)
+        .context("无法创建本机数据目录，请检查目录权限。")?;
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let info = root.symlink_metadata()?;
+        ensure!(
+            info.is_dir()
+                && info.uid() == rustix::process::geteuid().as_raw()
+                && info.mode() & 0o077 == 0,
+            "请使用本人所有、权限为 700 的私有数据目录。"
+        );
+    }
+    Ok(root.canonicalize()?)
+}
+
 fn main() -> Result<()> {
     let headless = std::env::args_os().skip(1).any(|arg| arg == "--no-browser");
     let result = run(headless);
+    #[cfg(target_os = "linux")]
+    if let Err(error) = &result
+        && !headless
+    {
+        let _ = std::process::Command::new("/usr/bin/zenity")
+            .args(["--error", "--no-markup", "--title=Telegram 资源台"])
+            .arg(format!("--text={error}"))
+            .status();
+    }
     #[cfg(all(windows, not(debug_assertions)))]
     if let Err(error) = &result
         && !headless
@@ -143,28 +216,20 @@ async fn run(headless: bool) -> Result<()> {
     // A release missing its assets must never open the build machine's profile.
     let development = exe.file_stem().is_some_and(|s| s == env!("CARGO_BIN_NAME"))
         && base.starts_with(work.join("target"));
-    let (ui, native, profile) = if development {
-        (
-            work.join("ui/dist"),
-            work.join("native/tdjson.dll"),
-            work.join("local"),
-        )
+    let (ui, native) = if development {
+        (work.join("ui/dist"), work.join("native").join(TDLIB))
     } else {
-        (
-            base.join("ui"),
-            base.join("tdjson.dll"),
-            base.parent().unwrap_or(base).join("local"),
-        )
+        (base.join("ui"), base.join(TDLIB))
     };
     if development {
         ensure!(
             ui.join("index.html").is_file(),
-            "请先在项目根目录运行 pnpm.cmd --dir ui build"
+            "请先在项目根目录运行 pnpm --dir ui build"
         );
     } else {
         ensure!(
             ui.join("index.html").is_file() && ui.join("assets").is_dir(),
-            "找不到完整的 ui 文件夹。请保留发布目录中的程序、tdjson.dll 和 ui，再重新打开。"
+            "找不到完整的 ui 文件夹。请保留发布目录中的程序、{TDLIB} 和 ui，再重新打开。"
         );
     }
     let mut args = std::env::args_os().skip(1);
@@ -174,11 +239,12 @@ async fn run(headless: bool) -> Result<()> {
                 .filter(|p| !p.is_empty() && p != "--no-browser")
                 .context("请在 --home 后指定数据目录。")?,
         )
+    } else if development {
+        work.join("local")
     } else {
-        profile
+        profile_dir(base)?
     };
-    fs::create_dir_all(&root).context("无法创建本机数据目录，请检查目录权限。")?;
-    let root = root.canonicalize()?;
+    let root = prepare_profile(&root)?;
     let lock = fs::OpenOptions::new()
         .create(true)
         .truncate(false)

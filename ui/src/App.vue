@@ -84,7 +84,7 @@ onUnmounted(() => {
       <p role="status" v-if="closing">
         {{ stopped ? '本机服务已停止响应，可以关闭此页面。' : '正在等待后台退出…' }}
       </p>
-      <p v-else-if="!token">当前标签页没有本机访问凭证。请双击 TelegramEnhance.exe 打开资源台。</p>
+      <p v-else-if="!token">当前标签页没有本机访问凭证。请从本机重新打开「Telegram 资源台」。</p>
       <template v-else-if="loadingError">
         <div role="alert" class="alert">{{ loadingError }}</div>
         <button class="primary" @click="refresh"><Icon name="refresh" />重新连接本机服务</button>

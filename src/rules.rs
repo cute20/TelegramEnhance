@@ -120,7 +120,18 @@ fn matches_filter(body: &str, filter: &str) -> bool {
     })
 }
 fn directory_key(dir: &str) -> String {
-    dir.replace('/', "\\").trim_end_matches('\\').to_lowercase()
+    #[cfg(windows)]
+    {
+        dir.replace('/', "\\").trim_end_matches('\\').to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        std::path::Path::new(dir)
+            .components()
+            .collect::<std::path::PathBuf>()
+            .to_string_lossy()
+            .into_owned()
+    }
 }
 impl Rule {
     fn report(&mut self, mut report: CheckReport) {

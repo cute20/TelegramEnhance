@@ -138,7 +138,8 @@ pub struct Prefs {
 }
 impl Default for Prefs {
     fn default() -> Self {
-        let dir = PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default())
+        let dir = std::env::home_dir()
+            .unwrap_or_default()
             .join("Downloads")
             .join("TelegramEnhance");
         Self {
