@@ -1,4 +1,4 @@
-"""Smoke-test the Windows desktop release with a disposable profile and WebView2."""
+"""Exercise the Windows install layout with disposable LOCALAPPDATA and WebView2."""
 import ctypes
 from ctypes import wintypes
 import json
@@ -16,7 +16,7 @@ from urllib.request import ProxyHandler, build_opener
 from playwright.sync_api import sync_playwright
 
 BASE = Path(__file__).resolve().parents[1]
-EXE = BASE / 'out' / 'TelegramEnhance.exe'
+EXE = BASE / 'target' / 'release' / 'telegram-enhance.exe'
 VERSION = re.search(r'(?m)^version = "([^"]+)"', (BASE / 'Cargo.toml').read_text(encoding='utf8'))[1]
 USER = ctypes.WinDLL('user32', use_last_error=True)
 ENUM_CALLBACK = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
@@ -108,7 +108,7 @@ def check_login(page):
     assert not errors, errors
 
 
-def check_desktop(parent, start_hidden=False):
+def check_desktop(parent, *, start_hidden=False, existing_db=None):
     # Verify the release uses the GUI subsystem even if the runner hides console windows.
     with EXE.open('rb') as f:
         f.seek(0x3c)
@@ -117,22 +117,37 @@ def check_desktop(parent, start_hidden=False):
         f.seek(20 + 68, 1)
         assert int.from_bytes(f.read(2), 'little') == 2, 'packaged app opens a console'
 
-    folder = parent / '发布 包'
-    profile = parent / 'local'
-    folder.mkdir()
-    profile.mkdir()
-    (profile / 'runtime.json').write_text('{}', encoding='utf8')
-    for binary in (EXE, EXE.parent / 'tdjson.dll', EXE.parent / 'WebView2Loader.dll'):
-        if binary.name != 'WebView2Loader.dll' or binary.exists():
-            shutil.copyfile(binary, folder / binary.name)
+    # Match the names and locations used by packaging/windows/setup.nsi.
+    local_app_data = parent / '用户 目录'
+    folder = local_app_data / 'Programs' / 'TelegramEnhance'
+    folder.mkdir(parents=True)
+    installed_exe = folder / 'TelegramEnhance.exe'
+    shutil.copyfile(EXE, installed_exe)
+    shutil.copyfile(BASE / 'native' / 'tdjson.dll', folder / 'tdjson.dll')
+    loader = EXE.parent / 'WebView2Loader.dll'
+    if loader.is_file():
+        shutil.copyfile(loader, folder / loader.name)
+    (folder / 'installed.flag').touch()
+
+    config = local_app_data / 'TelegramEnhance'
+    profile = config / 'data'
+    if existing_db is not None:
+        # An existing install may have chosen another data directory. Reuse
+        # the offline database from our first run, without sharing WebView2.
+        profile = parent / '已有 记录'
+        profile.mkdir()
+        shutil.copyfile(existing_db, profile / 'workspace.redb')
+        (profile / 'runtime.json').write_text('{}', encoding='utf8')
+        config.mkdir()
+        (config / 'profile.txt').write_text(str(profile) + '\n', encoding='utf-8-sig')
 
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
-    env = dict(os.environ, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=(
+    env = dict(os.environ, LOCALAPPDATA=str(local_app_data), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=(
                    f'--remote-debugging-port={port} --remote-debugging-address=127.0.0.1'))
     env.pop('WEBVIEW2_USER_DATA_FOLDER', None)
-    args = [str(folder / EXE.name)]
+    args = [str(installed_exe)]
     options = dict(cwd=folder, env=env, creationflags=subprocess.CREATE_NO_WINDOW)
     proc = subprocess.Popen(args + (['--tray'] if start_hidden else []), **options)
     try:
@@ -148,6 +163,8 @@ def check_desktop(parent, start_hidden=False):
             assert status['nativeLoaded'] and status['nativeVersion'] == '1.8.72'
             assert status['stage'] == 'DISCONNECTED' and not status['authorized']
             assert status['trayAvailable']
+            info = page.evaluate("() => window.__TAURI_INTERNALS__.invoke('desk_api', {input:{action:'diagnostics'}})")
+            assert profile.samefile(info['root']), 'app opened a different profile'
             assert (profile / 'workspace.redb').is_file()
             assert any((profile / 'webview').iterdir()), 'WebView2 did not use the isolated data directory'
             assert not (profile / 'runtime.json').exists()
@@ -157,17 +174,10 @@ def check_desktop(parent, start_hidden=False):
             if not USER.PostMessageW(hwnd, WM_CLOSE, 0, 0):
                 raise ctypes.WinError(ctypes.get_last_error())
             wait_until(proc, lambda: not USER.IsWindowVisible(hwnd), 'WM_CLOSE did not hide the window')
-            # An installed copy that points at the portable profile must reopen
-            # this same process, without creating another account database.
-            local_app_data = parent / '用户 目录'
-            config = local_app_data / 'TelegramEnhance'
-            config.mkdir(parents=True)
-            (config / 'profile.txt').write_text(str(profile) + '\n', encoding='utf-8-sig')
-            (folder / 'installed.flag').touch()
-            installed = dict(options, env=dict(env, LOCALAPPDATA=str(local_app_data)))
-            subprocess.run(args, **installed, check=True, timeout=12)
+            subprocess.run(args, **options, check=True, timeout=12)
             wait_until(proc, lambda: USER.IsWindowVisible(hwnd), 'second launch failed to restore the same window')
-            assert not (config / 'data').exists()
+            if existing_db is not None:
+                assert not (config / 'data').exists(), 'restart created a second database directory'
             page.get_by_role('button', name='退出应用').click()
             page.get_by_role('button', name='确认退出').click(no_wait_after=True)
             assert proc.wait(timeout=20) == 0
@@ -175,15 +185,15 @@ def check_desktop(parent, start_hidden=False):
         if proc.poll() is None:
             proc.kill()
             proc.wait()
+    return profile / 'workspace.redb'
 
 
 if __name__ == '__main__':
     tmp = tempfile.TemporaryDirectory(prefix='telegram-enhance-')
     try:
-        for mode in ('window', 'tray'):
-            parent = Path(tmp.name) / mode
-            parent.mkdir()
-            check_desktop(parent, start_hidden=mode == 'tray')
+        root = Path(tmp.name).resolve()
+        database = check_desktop(root / 'window')
+        check_desktop(root / 'tray', start_hidden=True, existing_db=database)
     finally:
         # The WebView2 subprocess can hold its cache open briefly after the host exits.
         deadline = time.monotonic() + 10
@@ -195,4 +205,4 @@ if __name__ == '__main__':
                 if time.monotonic() >= deadline:
                     raise
                 time.sleep(.2)
-    print(f'PASS: {VERSION}, embedded GUI, TDLib, native IPC, no TCP listener, tray, single instance and quit')
+    print(f'PASS: {VERSION}, installed profiles, embedded GUI, TDLib, native IPC, no TCP listener, tray, single instance and quit')

@@ -14,16 +14,23 @@ function Assert-LocalFolder([string]$Path) {
     else { New-Item -ItemType Directory -Path $Path | Out-Null }
 }
 
+function Get-InstallerChecksum([string]$Path) {
+    $hash = [Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::OpenRead($Path)
+    try { return [BitConverter]::ToString($hash.ComputeHash($stream)).Replace('-', '') }
+    finally { $stream.Dispose(); $hash.Dispose() }
+}
+
 function Get-PinnedTool([string]$Name, [string]$Url, [string]$Hash) {
     $path = Join-Path $tools $Name
-    if ((Test-Path -LiteralPath $path -PathType Leaf) -and (Get-FileHash -LiteralPath $path).Hash -eq $Hash) {
+    if ((Test-Path -LiteralPath $path -PathType Leaf) -and (Get-InstallerChecksum $path) -eq $Hash) {
         return $path
     }
     Write-Host "Fetching $Name"
     $partial = Join-Path $tools ([Guid]::NewGuid().ToString('N') + '.partial')
     try {
         & curl.exe --fail --silent --show-error --retry 3 --proto '=https' --proto-redir '=https' -L $Url -o $partial
-        if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $partial).Hash -ne $Hash) {
+        if ($LASTEXITCODE -ne 0 -or (Get-InstallerChecksum $partial) -ne $Hash) {
             throw "Download or SHA-256 check failed for $Name"
         }
         Move-Item -LiteralPath $partial -Destination $path -Force
@@ -53,11 +60,16 @@ if ($manifest -notmatch '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"') { throw 'Expecte
 $version = $Matches[1]
 $config = Get-Content -LiteralPath "$root\tauri.conf.json" -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($config.identifier -notmatch '^[a-zA-Z0-9.-]+$') { throw 'Invalid desktop application identifier' }
-$info = (Get-Item -LiteralPath "$root\out\TelegramEnhance.exe").VersionInfo
-if ($info.ProductName -ne $config.productName) { throw 'Build the desktop release with build.cmd first.' }
+$info = (Get-Item -LiteralPath "$root\target\release\telegram-enhance.exe").VersionInfo
+if ($info.ProductName -ne $config.productName -or $info.ProductVersion -ne $version) {
+    throw 'Build the current desktop release with build.cmd first.'
+}
 $filename = "TelegramEnhance_$($version)_x64-setup.exe"
 $options = @('/NOCD', '/NOCONFIG', '/INPUTCHARSET', 'UTF8', '/WX', '/V2', "/DVERSION=$version", "/DAPP_ID=$($config.identifier)")
-if (Test-Path -LiteralPath "$root\out\WebView2Loader.dll" -PathType Leaf) {
+if ((rustc -vV) -match 'host: .*-windows-gnu') {
+    if (!(Test-Path -LiteralPath "$root\target\release\WebView2Loader.dll" -PathType Leaf)) {
+        throw 'Missing the GNU WebView2 loader'
+    }
     $options += '/DWEBVIEW2_LOADER'
 }
 Push-Location -LiteralPath $root

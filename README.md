@@ -6,9 +6,9 @@
 
 ### Windows x64
 
-- **安装版** 运行 `out-windows\TelegramEnhance_2.5.0_x64-setup.exe`，从桌面或开始菜单打开。首次安装时，若要沿用便携版的登录、订阅和断点，点击「选择原 local 文件夹」，选中包含 `workspace.redb` 的原目录。应用直接使用该目录，请保留它。全新安装默认将数据存放在 `%LOCALAPPDATA%\TelegramEnhance\data`。卸载会保留用户数据。
-- **便携版** 双击 `out\TelegramEnhance.exe`。保留同目录的 DLL 与许可文件。程序自动使用与 `out` 同级的 `local`，原地升级无需选择目录。
-- 两个版本都使用系统 WebView2 运行时，安装程序会在缺失时联网安装。敏感设置由当前 Windows 用户的 DPAPI 保护。
+运行 `out-windows\TelegramEnhance_2.5.0_x64-setup.exe`，安装后从桌面或开始菜单打开。安装程序会在缺少 WebView2 运行时时提示联网安装。
+
+数据默认保存在 `%LOCALAPPDATA%\TelegramEnhance\data`。若此处已有 `workspace.redb`，安装时会自动沿用。首次安装也可点击「选择已有数据目录」，指定包含 `workspace.redb` 的原目录。应用直接使用所选目录，请保留它。敏感设置由当前 Windows 用户的 DPAPI 保护。卸载会保留用户数据。
 
 ### Ubuntu 桌面版 amd64
 
@@ -87,12 +87,12 @@ sudo apt install ./telegram-enhance_2.5.0-1_amd64.deb
 
 | 目标平台 | 命令 | 产物 |
 | --- | --- | --- |
-| Windows x64 | `.\build.cmd` | `out-windows\TelegramEnhance_<版本>_x64-setup.exe` 和 `out\` 便携版 |
+| Windows x64 | `.\build.cmd` | `out-windows\TelegramEnhance_<版本>_x64-setup.exe` |
 | Ubuntu 桌面版 amd64 | `.\build-ubuntu.cmd` | `out-ubuntu\telegram-enhance_<版本>-1_amd64.deb` |
 
 Windows 构建会运行测试，下载并校验 NSIS 和 WebView2 引导程序，构建安装包。更新前先点「退出应用」退出正在运行的 Windows 应用。Ubuntu 构建通过 rustup 添加 Linux 编译目标，下载并校验 Zig、[cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild)、[nFPM](https://nfpm.goreleaser.com/docs/configuration/)、GTK/WebKitGTK 交叉编译依赖和 Linux 版 TDLib。构建工具缓存在 `target\ubuntu`，无需安装 Ubuntu、WSL 或 Docker。交叉编译过程不运行 Ubuntu 程序，也不会更新 Windows 发布目录。
 
-**Windows 开发运行**。首次准备开发资源，或修改了前端代码后，执行第一行。仅修改 Rust 代码时直接执行第二行。Cargo 会编译并启动开发版，和发布版共用当前目录下的 `local`。需要独立测试时可使用 `cargo run --locked -- --home "D:\TestDesk"`。
+**Windows 开发运行**。首次准备开发资源，或修改了前端代码后，执行第一行。仅修改 Rust 代码时直接执行第二行。Cargo 会编译并启动开发版，使用项目下的 `local`，与安装版的数据隔离。需要独立测试时可使用 `cargo run --locked -- --home "D:\TestDesk"`。
 
 ```powershell
 .\build.cmd -PrepareOnly
@@ -108,7 +108,7 @@ cargo test --locked
 
 自动化测试使用隔离目录、受控的消息与网络回执。原生测试检查加载、授权准备、本机模拟代理握手和关闭。自动化测试不使用正式账号，真实频道权限和机器人响应需要登录后核验。详见 [协议](./API.md) 和 [依赖说明](./NOTICE.md)。
 
-以下测试需要 Python 3.10+、Playwright 和 Chrome 或 Playwright Chromium。前七组用模拟桌面命令验证界面交互。第八组通过标准输入输出连接真实 Rust 工作线程和文件写入，仅模拟 Telegram 网络。最后一组在临时目录运行 Windows 桌面包，验证内嵌界面、原生通信、托盘、单实例和退出。
+以下测试需要 Python 3.10+、Playwright 和 Chrome 或 Playwright Chromium。前七组用模拟桌面命令验证界面交互。第八组通过标准输入输出连接真实 Rust 工作线程和文件写入，仅模拟 Telegram 网络。最后一组在临时目录模拟 Windows 安装布局并运行发布程序，验证内嵌界面、原生通信、托盘、单实例和退出。
 
 ```powershell
 python ui/test/browser.py

@@ -32,10 +32,7 @@ const TDLIB: &str = "tdjson.dll";
 const TDLIB: &str = "libtdjson.so";
 
 #[cfg(windows)]
-fn profile_dir(base: &Path) -> Result<PathBuf> {
-    if !base.join("installed.flag").is_file() {
-        return Ok(base.parent().unwrap_or(base).join("local"));
-    }
+fn profile_dir() -> Result<PathBuf> {
     let data = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("无法定位本机用户目录")?)
         .join("TelegramEnhance");
     let file = data.join("profile.txt");
@@ -54,7 +51,7 @@ fn profile_dir(base: &Path) -> Result<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
-fn profile_dir(_: &Path) -> Result<PathBuf> {
+fn profile_dir() -> Result<PathBuf> {
     let data = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
@@ -137,7 +134,7 @@ fn run() -> Result<()> {
     } else if development {
         work.join("local")
     } else {
-        profile_dir(base)?
+        profile_dir()?
     };
     let root = prepare_profile(&root)?;
     let lock = fs::OpenOptions::new()

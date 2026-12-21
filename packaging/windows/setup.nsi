@@ -84,9 +84,9 @@ Function SelectProfile
   ${If} $0 == error
     Abort
   ${EndIf}
-  ${NSD_CreateLabel} 0 0 100% 38u "已用过便携版？选择原来的 local 文件夹，即可沿用这台电脑上的登录、订阅和断点。程序将直接使用这个文件夹，请保留它。"
+  ${NSD_CreateLabel} 0 0 100% 38u "已有资源台数据？选择包含 workspace.redb 的文件夹，即可沿用这台电脑上的登录、订阅和断点。程序将直接使用这个文件夹，请保留它。"
   Pop $0
-  ${NSD_CreateButton} 0 44u 126u 18u "选择原 local 文件夹…"
+  ${NSD_CreateButton} 0 44u 126u 18u "选择已有数据目录…"
   Pop $0
   ${NSD_OnClick} $0 PickProfile
   ${NSD_CreateButton} 136u 44u 98u 18u "使用默认目录"
@@ -114,13 +114,13 @@ FunctionEnd
 
 Function PickProfile
   Pop $0
-  nsDialogs::SelectFolderDialog "选择便携版的 local 文件夹" "$EXEDIR"
+  nsDialogs::SelectFolderDialog "选择已有资源台数据目录" "$EXEDIR"
   Pop $0
   ${If} $0 == error
     Return
   ${EndIf}
   ${IfNot} ${FileExists} "$0\workspace.redb"
-    MessageBox MB_OK|MB_ICONEXCLAMATION "这里没有 workspace.redb。请选择便携版 out 旁边的 local 文件夹。"
+    MessageBox MB_OK|MB_ICONEXCLAMATION "这里没有 workspace.redb。请选择包含该文件的资源台数据目录。"
     Return
   ${EndIf}
   StrCpy $ProfileDir $0
@@ -231,15 +231,15 @@ Section "安装"
   ${EndIf}
   FileWrite $0 "TelegramEnhance"
   FileClose $0
-  File "out\TelegramEnhance.exe"
-  File "out\tdjson.dll"
+  File /oname=TelegramEnhance.exe "target\release\telegram-enhance.exe"
+  File "native\tdjson.dll"
   !ifdef WEBVIEW2_LOADER
-    File "out\WebView2Loader.dll"
+    File "target\release\WebView2Loader.dll"
   !endif
-  File "out\LICENSE.txt"
-  File "out\LICENSE-prebuilt-tdlib.txt"
-  File "out\NOTICE.md"
-  File "out\README.md"
+  File /oname=LICENSE.txt "LICENSE"
+  File /oname=LICENSE-prebuilt-tdlib.txt "native\LICENSE"
+  File "NOTICE.md"
+  File "README.md"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   Call SaveProfile
   !insertmacro AppShortcut "$SMPROGRAMS\${TITLE}.lnk"
@@ -266,7 +266,7 @@ FunctionEnd
 
 Section "Uninstall"
   !insertmacro CheckStopped
-  ; A portable copy may share the startup entry name. Leave its setting intact.
+  ; Only remove the startup entry for this installation.
   ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "TelegramEnhance"
   ${If} $0 == '"$INSTDIR\TelegramEnhance.exe" --tray'
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "TelegramEnhance"
