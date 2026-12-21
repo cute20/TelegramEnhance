@@ -1,123 +1,29 @@
-# Telegram 资源台 · 桌面版
+<h1 align="center">
+  <img src="icons/icon.png" width="38" height="38" align="center" alt="">
+  Telegram 资源台
+</h1>
 
-资源台提供媒体检索、单次下载、自动订阅、机器人采集和断点恢复。Rust 负责 Telegram 连接和下载，Tauri 2 在独立窗口中显示内嵌的 Vue 3 界面。启动时不打开浏览器，也不监听本机服务端口。
+<p align="center">按频道、标签或文件名查找 Telegram 主帖和评论里的媒体，预览大图，一键打开原帖。</p>
 
-## 使用
+<p align="center">
+  <a href="https://github.com/cute20/TelegramEnhance/releases/download/v2.5.0/TelegramEnhance_2.5.0_x64-setup.exe"><strong>Windows x64 安装包</strong></a> ·
+  <a href="https://github.com/cute20/TelegramEnhance/releases/download/v2.5.0/telegram-enhance_2.5.0-1_amd64.deb"><strong>Ubuntu amd64 安装包</strong></a> ·
+  <a href="https://github.com/cute20/TelegramEnhance/releases/tag/v2.5.0">v2.5.0 更新说明</a> ·
+  <a href="https://github.com/cute20/TelegramEnhance/blob/main/docs/guide.md">使用指南</a>
+</p>
 
-### Windows x64
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/library-dark.jpg">
+  <img src="docs/images/library.jpg" width="100%" alt="资源库按频道和媒体类型筛选帖子，以大图展示封面、标签和媒体数量">
+</picture>
 
-运行 `out-windows\TelegramEnhance_2.5.0_x64-setup.exe`，安装后从桌面或开始菜单打开。安装程序会在缺少 WebView2 运行时时提示联网安装。
+| 下载任务 | 自动订阅 |
+| :--- | :--- |
+| <a href="docs/images/downloads.png"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/downloads-dark.png"><img src="docs/images/downloads.png" width="100%" alt="下载队列显示速度、已保存数量和各批次进度"></picture></a> | <a href="docs/images/subscriptions.png"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/subscriptions-dark.png"><img src="docs/images/subscriptions.png" width="100%" alt="订阅列表和选中频道的筛选条件、保存目录与最近动态"></picture></a> |
+| 按需下载，跳过重复文件。重启后可断点续传。 | 跟踪频道或指定主帖，自动保存新帖和评论里的媒体。 |
 
-数据默认保存在 `%LOCALAPPDATA%\TelegramEnhance\data`。若此处已有 `workspace.redb`，安装时会自动沿用。首次安装也可点击「选择已有数据目录」，指定包含 `workspace.redb` 的原目录。应用直接使用所选目录，请保留它。敏感设置由当前 Windows 用户的 DPAPI 保护。卸载会保留用户数据。
+首次使用需填写自己的 Telegram API ID 和 API Hash。详见[安装与登录](docs/guide.md#安装与登录)。
 
-### Ubuntu 桌面版 amd64
+[从源码构建](docs/build.md) · [桌面接口](API.md) · [开源许可](LICENSE) · [第三方依赖](NOTICE.md)
 
-适用于 Ubuntu 22.04 及以上版本的 Intel 或 AMD 64 位桌面。在安装包所在目录执行以下命令。
-
-```bash
-sudo apt install ./telegram-enhance_2.5.0-1_amd64.deb
-```
-
-安装后在应用菜单搜索「Telegram 资源台」，也可在普通用户的终端运行 `telegram-enhance`。应用使用系统 WebKitGTK 4.1，需要图形桌面。请在 Ubuntu 上单独登录 Telegram，并允许应用访问已解锁的桌面密钥环。
-
-应用数据默认保存在 `~/.local/share/telegram-enhance`。若设置了绝对路径 `XDG_DATA_HOME`，则使用该目录下的 `telegram-enhance`。请保留对应的桌面密钥环条目。选择环境变量代理时，程序依次读取 `https_proxy`、`http_proxy`、`all_proxy`，也识别同名大写变量。需要认证的代理请在设置中手动填写。
-
-### 两个平台通用
-
-- 无需安装 Rust、Node.js 或 Java。版本号在「设置 → 应用信息」中查看。首次使用需配置自己的 Telegram API ID、API Hash，选择联网方式并完成账号验证。使用时请遵守 Telegram 的使用条件和来源权限。
-- **关闭窗口** 默认收起到托盘，下载与订阅继续运行。单击托盘图标或重新启动程序即可找回原窗口。部分 Linux 桌面不显示托盘图标，可以再次启动应用。若系统托盘创建失败，关窗时会询问是否退出。
-- **退出应用** 在左侧栏或托盘菜单中选择并确认。正常退出会保留登录和下载进度，注销后则需重新登录。
-- 在托盘菜单中可自行启用「登录系统后在后台启动」或「下载完成时通知」。通知只提示当前队列完成，不显示频道名和文件名。
-- `--home` 可指定独立数据目录。指定后不提供登录自启动设置。Ubuntu 应使用当前用户所有、权限为 700 的目录。请勿在不同系统间复制登录数据，也不要指向旧 Java 数据目录。
-
-## 下载与订阅
-
-1. 「新建下载」只执行一次。选择频道、粘贴主帖链接或读取机器人回复。主帖附件与评论的类型独立，选择后核对清单与保存位置。机器人自动翻页需要显式选择，恢复资源请求前需确认。
-2. 「自动订阅」默认只收新帖。新帖的起点为首次成功启用时的来源位置。需要旧帖的新增评论时，明确选择补历史或跟踪指定主帖。仅跟踪新增评论不会下载既有附件。时间均按北京时间。目录、名称和时段的调整保留已有任务。
-3. 「下载任务」中每条订阅占一行，显示当前已发现的所有批次的合计进度。点「展开批次」可查看明细、单独暂停或继续。单次下载和转为手动的批次各自单列。「暂停全部」影响当前账号的可暂停批次、订阅和下载选帖扫描，恢复只针对这次操作。资源库的收录草稿不受影响。
-4. 「资源库」用于浏览频道和已收录的主帖。点击「预览频道或主帖」，选择你管理的频道，或粘贴其中任何一条主帖链接，点「预览整个频道」。程序从最新一帖开始向前读取，可以暂停、继续或翻页。每条主帖旁的「预览」可以展开正文和附件。只查看一帖时，粘贴帖子链接后点「只看这条主帖」。
-
-预览频道或单帖均不会默认勾选或收录。若要保留主帖，勾选后点「收录所选」。需要收录整个频道时，请等到显示「频道已读完」再全选。程序只核对当前账号已加入并管理的频道邀请链接，不会加入新频道。邀请链接不会写入进度。
-
-勾选后关闭预览，可以在资源库右上角的「收录草稿」中继续或丢弃。草稿不会自动收录或下载。所选帖子全部收录完成后，草稿自动清除。遇到网络中断时，先点「核对收录结果」再继续。
-
-「只看有新增媒体的帖子」只筛选本机记录。首次收录主帖和首次读取评论时已有的媒体不计入新增。在帖子详情读完评论后，点「检查更新」查找新增主帖附件和评论区媒体。打开预览会保留标记，手动标为已查看会清除整帖的新增标记，不会改变 Telegram 的已读状态。
-
-新安装不继承以往去重记录，目录中存在旧文件时可能再次下载。同名文件自动编号，建议首次选择独立的下载目录。完成记录在本版内按账号隔离，存储使用 redb。不可用的磁盘需先重新连接。设置中可调整并发和预留空间。
-
-### 跨天下载
-
-关闭到托盘后，后台仍会下载。要关机时，先点「退出应用」并等程序退出。下次用原账号打开，程序会校验未完成文件的断点，从已确认的位置继续。已完成的文件无需重下。手动暂停的任务或订阅需要手动恢复。
-
-保留应用数据目录和下载目录里的 `.telegram-*.part` 临时文件。断点记录在本机，每写完一个数据块就更新一次。点「详情」可查看未完成文件已经写入的大小。若磁盘离线、断点文件损坏或原消息已失效，先检查「待我处理」里的提示。
-
-### 2.4 的操作变化
-
-- 在资源库按 `/` 聚焦搜索框。点左栏的频道名只看该频道，再点一次取消。窄屏或侧栏收起时，可从「筛选」选择频道。「只看有新增媒体的帖子」也在这里。
-- 点媒体类型切换图片、视频等类别。右侧三个图标分别切换卡片、大图和列表。点封面可全屏查看，点标题查看主帖详情，点纸飞机跳转 Telegram。
-- 桌面端点左上角的侧栏图标可收起导航。设置旁的月亮或太阳切换深浅主题。窄屏使用底部导航，主题按钮移至顶部。应用会在本机记住主题、侧栏和视图偏好。
-- 下载总览按任务筛选状态。同一订阅中有批次需要处理时，会优先显示在「待我处理」。从订阅页点「查看下载记录」可逐批筛选。进度条按字节计算。
-
-### 2.2 的操作变化
-
-- 订阅输入 `#旅行` 时匹配完整标签，输入 `旅行` 时匹配正文关键词。空格隔开的条件要同时成立。已跟踪主帖的文案如果改变，系统会按当前内容重新判断是否下载新评论。重叠订阅会提示核对，完全相同的配置可打开已有订阅。「立即检查」分开显示本次读取的一页与累计结果。
-- 下载任务详情可按文件查看原帖，确认文件缺失后可单独补下载。磁盘离线时请先接回原盘。部分早期记录缺少相册归属信息，无法核对的文件不提供回帖入口。
-- 单次下载的频道扫描可在页面切换时继续，重新启动后可以从任务页恢复已保存的选择。实际下载和订阅由 Rust 后台执行。提交后断开或重启，先点「核对上次提交」。导入频道时若回执未确认，程序先核对哪些帖子已经收录。
-- 主帖附件和评论可以分别多选媒体类型。若机器人在同一条消息里换了文件，自动翻页会停止，请核对后重新勾选。普通翻页不受影响。
-- 在设置中点击「检查记录完整性」，可以只读检查本账号的记录和队列关联。
-
-### 2.1 的操作变化
-
-- 在「自动订阅」打开「浏览匹配帖子」，可只读浏览启用、暂停和归档订阅的帖子。查看评论时才分批读取。历史样本用于解释筛选条件，不改变启用起点。临时读取失败和需要核对权限的主帖分开显示。
-- 更改频道筛选并选择只影响以后时，已跟踪帖的原有类型沿用确认过的评论进度。新增类型只取能确认晚于生效时间的评论，时间未知或同秒的历史帖回复会保守排除。旧帖没有确认过起点时，首次复查只设边界。
-- 「下载任务」中的「回到选帖」会重新核对原来源、已选主帖和之前读过的评论范围。新出现或身份发生变化的文件需要手动勾选。提交前显示预计新增、已有记录、已排队和重复文件数。空间按本批顺序下载估计，实际分配时重新检查并发占用。
-- 保存位置不可用时，在任务详情暂停本批，停稳后点「更换保存目录」。默认校验并复制未完成文件的断点。失败会保留原任务，仍可接回旧盘重试。若明确勾选从头下载，未完成文件进度会重置。两种操作都保留原目录中的成品和临时文件，不改变订阅目录。修改后需手动继续。
-- 资源库默认展示大图。点封面可全屏浏览，用左右方向键、两侧箭头或左右滑动切换媒体，翻完当前主帖可继续看下一帖。按 Esc 返回，原筛选和列表位置保留。点标题可查看主帖详情、读取评论。由详情打开预览时，切换范围限于当前主帖中符合筛选条件的媒体。
-- 可以搜索频道、主帖正文、标签和已收录的主帖附件或评论媒体文件名。可按频道、媒体类型和新增媒体标记筛选，按发布时间或媒体数量排序。多个标签需同时满足，点已选标签可逐个取消。尚未读取的评论需要先在主帖详情里读取。
-- 预览只取 Telegram 提供的缩略图，放大照片时会优先尝试最长边 1280 像素以内的较大预览，实际清晰度取决于源文件可用的预览尺寸。查看原图或播放视频请点纸飞机图标或全屏预览中的「在 Telegram 查看」。点标题旁的纸飞机进入原帖，点媒体旁的纸飞机定位到对应的相册消息或评论。
-- 检测到本机已注册 Telegram 时，普通点击会请求打开客户端，按住 Ctrl 点击或右键复制链接可使用 `t.me` 地址。未检测到客户端时，直接打开 `t.me`。查看私有频道需要 Telegram 客户端中当前账号具有访问权限。
-- 收到 Telegram 的永久删除通知后，资源库会标注「原帖已删除」。相册需所有已收录的主消息均确认删除。此时可点「一键移除已删除主帖」，确认一次即可移出当前账号全部频道的这些收录记录，包括筛选范围外和其他页的记录。已下载的文件、任务和订阅均保留。
-- 暂时无法读取原帖时，可在详情中点「重新检查」。如果离线期间错过了删除通知，程序不会仅凭读取失败就把主帖纳入批量移除范围。
-
-## 构建与验证
-
-源码构建需要 Windows x64 Rust stable、Node.js 22.12+ 和 pnpm 11。GNU 工具链还需要 MinGW 的 windres，支持在 PATH 中查找，或将 w64devkit 放在与 CARGO_HOME 同级的目录，或指定 W64DEVKIT_HOME。使用 MSVC 需安装 C++ 构建工具和 Windows SDK。
-
-两个打包命令都在 Windows 上运行，在项目根目录双击对应脚本即可。
-
-| 目标平台 | 命令 | 产物 |
-| --- | --- | --- |
-| Windows x64 | `.\build.cmd` | `out-windows\TelegramEnhance_<版本>_x64-setup.exe` |
-| Ubuntu 桌面版 amd64 | `.\build-ubuntu.cmd` | `out-ubuntu\telegram-enhance_<版本>-1_amd64.deb` |
-
-Windows 构建会运行测试，下载并校验 NSIS 和 WebView2 引导程序，构建安装包。更新前先点「退出应用」退出正在运行的 Windows 应用。Ubuntu 构建通过 rustup 添加 Linux 编译目标，下载并校验 Zig、[cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild)、[nFPM](https://nfpm.goreleaser.com/docs/configuration/)、GTK/WebKitGTK 交叉编译依赖和 Linux 版 TDLib。构建工具缓存在 `target\ubuntu`，无需安装 Ubuntu、WSL 或 Docker。交叉编译过程不运行 Ubuntu 程序，也不会更新 Windows 发布目录。
-
-**Windows 开发运行**。首次准备开发资源，或修改了前端代码后，执行第一行。仅修改 Rust 代码时直接执行第二行。Cargo 会编译并启动开发版，使用项目下的 `local`，与安装版的数据隔离。需要独立测试时可使用 `cargo run --locked -- --home "D:\TestDesk"`。
-
-```powershell
-.\build.cmd -PrepareOnly
-cargo run --locked
-```
-
-**运行测试**。准备开发资源后即可单独执行。
-
-```powershell
-pnpm.cmd --dir ui test
-cargo test --locked
-```
-
-自动化测试使用隔离目录、受控的消息与网络回执。原生测试检查加载、授权准备、本机模拟代理握手和关闭。自动化测试不使用正式账号，真实频道权限和机器人响应需要登录后核验。详见 [协议](./API.md) 和 [依赖说明](./NOTICE.md)。
-
-以下测试需要 Python 3.10+、Playwright 和 Chrome 或 Playwright Chromium。前七组用模拟桌面命令验证界面交互。第八组通过标准输入输出连接真实 Rust 工作线程和文件写入，仅模拟 Telegram 网络。最后一组在临时目录模拟 Windows 安装布局并运行发布程序，验证内嵌界面、原生通信、托盘、单实例和退出。
-
-```powershell
-python ui/test/browser.py
-python ui/test/continuity.py
-python ui/test/gallery.py
-python ui/test/library_recovery.py
-python ui/test/rule_posts.py
-python ui/test/task_recovery.py
-python ui/test/task_groups.py
-cargo test --locked desktop_workflow -- --ignored --nocapture
-python tests/packaged.py
-```
+<sub>截图使用演示数据，示例照片来自 <a href="https://unsplash.com/license">Unsplash</a>。</sub>

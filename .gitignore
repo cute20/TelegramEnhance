@@ -33,7 +33,10 @@ __pycache__/
 # Local working notes and private validation evidence
 /AGENTS.md
 /.agents/
-/docs/
+/docs/*
+!/docs/guide.md
+!/docs/build.md
+!/docs/images/
 /requirements.md
 /architecture.md
 /prototype.html
