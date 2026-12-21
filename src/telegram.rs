@@ -1,5 +1,5 @@
 //! Account and generation scoped access to a single Telegram user session.
-//! Never accept raw TDLib JSON from HTTP clients.
+//! Never accept raw TDLib JSON from the desktop interface.
 mod config;
 mod desktop;
 mod download;

@@ -1,114 +1,115 @@
-"""Exercise the Windows release with a fresh profile. No Telegram credentials or requests."""
-from pathlib import Path
-from urllib.error import HTTPError
-from urllib.parse import parse_qs, urlsplit
-from urllib.request import Request, ProxyHandler, build_opener
+"""Smoke-test the Windows desktop release with a disposable profile and WebView2."""
+import ctypes
+from ctypes import wintypes
 import json
 import os
+from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
 import tempfile
 import time
+from urllib.parse import urlsplit
+from urllib.request import ProxyHandler, build_opener
 
 from playwright.sync_api import sync_playwright
 
 BASE = Path(__file__).resolve().parents[1]
 EXE = BASE / 'out' / 'TelegramEnhance.exe'
 VERSION = re.search(r'(?m)^version = "([^"]+)"', (BASE / 'Cargo.toml').read_text(encoding='utf8'))[1]
-HTTP = build_opener(ProxyHandler({}))
+USER = ctypes.WinDLL('user32', use_last_error=True)
+ENUM_CALLBACK = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+USER.EnumWindows.argtypes = (ENUM_CALLBACK, wintypes.LPARAM)
+USER.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+USER.IsWindowVisible.argtypes = (wintypes.HWND,)
+USER.GetWindowTextLengthW.argtypes = (wintypes.HWND,)
+USER.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+WM_CLOSE = 0x0010
 
 
-def check_browser(url):
-    with sync_playwright() as pw:
-        chrome = Path(os.environ.get('ProgramFiles', 'C:/Program Files')) / 'Google/Chrome/Application/chrome.exe'
-        browser = pw.chromium.launch(executable_path=str(chrome) if chrome.exists() else None)
-        page = browser.new_page(viewport={'width': 1280, 'height': 800})
-        errors = []
-        page.on('pageerror', lambda error: errors.append(str(error)))
-        page.set_default_timeout(7000)
-        page.goto(url)
-        page.get_by_role('heading', name='连接 Telegram').wait_for()
-        assert not urlsplit(page.url).fragment
-        if os.environ.get('SMOKE_SCREENSHOT'):
-            page.screenshot(path=os.environ['SMOKE_SCREENSHOT'])
-        page.get_by_label('API ID', exact=True).fill('1')
-        page.get_by_label('API Hash', exact=True).fill('bad')
-        page.get_by_role('button', name='下一步').click()
-        page.get_by_text('请填写有效的 API ID 和 API Hash。').wait_for()
-        page.get_by_label('API Hash', exact=True).fill('0' * 32)
-        page.get_by_role('button', name='下一步').click()
-        page.get_by_role('combobox').first.select_option('SOCKS5')
-        page.get_by_label('代理地址', exact=True).wait_for()
-        page.reload()
-        page.get_by_role('heading', name='连接 Telegram').wait_for()
-        assert page.get_by_label('API Hash', exact=True).input_value() == ''
-        assert not errors, errors
-        browser.close()
+def main_window(pid):
+    handles = []
+
+    @ENUM_CALLBACK
+    def collect(hwnd, unused):
+        owner = wintypes.DWORD()
+        USER.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == pid and USER.IsWindowVisible(hwnd) and USER.GetWindowTextLengthW(hwnd):
+            handles.append(hwnd)
+        return True
+
+    if not USER.EnumWindows(collect, 0):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return handles[0] if handles else None
 
 
-def check(root, browser, exe=EXE, default_home=False):
-    args = [str(exe), '--no-browser']
-    if not default_home:
-        args.extend(['--home', str(root)])
-    marker = root / 'runtime.json'
-    flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
-    proc = subprocess.Popen(args, creationflags=flags)
-    try:
-        for _ in range(120):
-            assert proc.poll() is None, 'program quit during startup'
-            if marker.exists():
-                try:
-                    info = json.loads(marker.read_bytes())
-                    if info['pid'] == proc.pid:
-                        break
-                except (ValueError, OSError):
-                    pass
-            time.sleep(.1)
-        else:
-            raise RuntimeError('startup timed out')
-        url = info['url']
-        parsed = urlsplit(url)
-        assert parsed.hostname == '127.0.0.1' and parsed.scheme == 'http'
-        token = parse_qs(parsed.fragment)['token'][0]
-        base = 'http://' + parsed.netloc
-
-        def api(action, code=200, **headers):
-            values = {'X-Session': token, 'Content-Type': 'application/json', 'Origin': base, **headers}
-            request = Request(base + '/api', json.dumps({'action': action}).encode(), values)
-            try:
-                response = HTTP.open(request, timeout=5)
-            except HTTPError as exc:
-                response = exc
-            with response:
-                assert response.status == code, (action, response.status)
-                assert response.headers.get('cache-control') == 'no-store'
-                return json.load(response)
-
-        status = api('status')
-        assert status['version'] == VERSION
-        assert status['nativeLoaded'] and status['nativeVersion'] == '1.8.72'
-        assert status['stage'] == 'DISCONNECTED' and not status['authorized']
-        api('status', 401, **{'X-Session': 'not-valid'})
-        api('status', 401, Origin='https://invalid.example')
-        api('status', 401, Host='invalid.example')
-        api('tasks', 400)
-        subprocess.run(args, check=True, timeout=8, creationflags=flags)
-        assert json.loads(marker.read_bytes()) == info and proc.poll() is None
-        if browser:
-            check_browser(url)
-        api('quit')
-        assert proc.wait(timeout=15) == 0 and not marker.exists()
-        return token
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait()
+def wait_until(proc, condition, message):
+    deadline = time.monotonic() + 25
+    while time.monotonic() < deadline:
+        assert proc.poll() is None, f'app exited unexpectedly ({proc.returncode})'
+        result = condition()
+        if result:
+            return result
+        time.sleep(.1)
+    raise TimeoutError(message)
 
 
-def check_portable(parent):
-    # Verify the Windows GUI subsystem even when the test runner itself
-    # suppresses console windows. The subsystem is in the PE optional header.
+def assert_no_server(pid):
+    # The temporary debugging port belongs to a WebView2 subprocess, never the application.
+    result = subprocess.run([
+        'powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+        f'Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object OwningProcess -EQ {pid} '
+        '| Select-Object -ExpandProperty LocalPort'
+    ], check=True, capture_output=True, timeout=20, creationflags=subprocess.CREATE_NO_WINDOW)
+    assert not result.stdout.strip(), f'app has listening TCP ports: {result.stdout!r}'
+
+
+def connect_to_window(pw, proc, endpoint):
+    # Wait for the embedded page, not just the debugger's own HTTP endpoint.
+    http = build_opener(ProxyHandler({}))
+
+    def ready():
+        try:
+            with http.open(endpoint + '/json/list', timeout=1) as response:
+                return any(urlsplit(t['url']).hostname == 'tauri.localhost' for t in json.load(response))
+        except (OSError, ValueError):
+            return False
+
+    wait_until(proc, ready, 'embedded WebView2 page did not appear')
+    browser = pw.chromium.connect_over_cdp(endpoint, timeout=10000)
+    context = browser.contexts[0]
+    page = context.pages[0] if context.pages else context.wait_for_event('page', timeout=10000)
+    page.set_default_timeout(10000)
+    page.wait_for_url('http://tauri.localhost/**')
+    page.wait_for_function('!!window.__TAURI_INTERNALS__?.invoke')
+    return page
+
+
+def check_login(page):
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.get_by_role('heading', name='连接 Telegram').wait_for()
+    assert not urlsplit(page.url).fragment
+    if os.environ.get('SMOKE_SCREENSHOT'):
+        page.screenshot(path=os.environ['SMOKE_SCREENSHOT'])
+    page.get_by_label('API ID', exact=True).fill('1')
+    page.get_by_label('API Hash', exact=True).fill('bad')
+    page.get_by_role('button', name='下一步').click()
+    page.get_by_text('请填写有效的 API ID 和 API Hash。').wait_for()
+    page.get_by_label('API Hash', exact=True).fill('0' * 32)
+    page.get_by_role('button', name='下一步').click()
+    page.get_by_role('combobox').first.select_option('SOCKS5')
+    page.get_by_label('代理地址', exact=True).wait_for()
+    # Do not save the form or connect to Telegram.
+    page.reload()
+    page.get_by_role('heading', name='连接 Telegram').wait_for()
+    assert page.get_by_label('API Hash', exact=True).input_value() == ''
+    assert not errors, errors
+
+
+def check_desktop(parent, start_hidden=False):
+    # Verify the release uses the GUI subsystem even if the runner hides console windows.
     with EXE.open('rb') as f:
         f.seek(0x3c)
         f.seek(int.from_bytes(f.read(4), 'little'))
@@ -117,22 +118,81 @@ def check_portable(parent):
         assert int.from_bytes(f.read(2), 'little') == 2, 'packaged app opens a console'
 
     folder = parent / '发布 包'
+    profile = parent / 'local'
     folder.mkdir()
-    exe = folder / EXE.name
-    shutil.copyfile(EXE, exe)
-    # A missing UI must fail before touching this or the developer's profile.
-    empty_home = parent / 'missing-ui'
-    result = subprocess.run([str(exe), '--no-browser', '--home', str(empty_home)],
-                            cwd=parent, timeout=8, capture_output=True)
-    assert result.returncode != 0 and not empty_home.exists()
-    shutil.copyfile(EXE.parent / 'tdjson.dll', folder / 'tdjson.dll')
-    shutil.copytree(EXE.parent / 'ui', folder / 'ui')
-    check(parent / 'local', True, exe, default_home=True)
+    profile.mkdir()
+    (profile / 'runtime.json').write_text('{}', encoding='utf8')
+    for binary in (EXE, EXE.parent / 'tdjson.dll', EXE.parent / 'WebView2Loader.dll'):
+        if binary.name != 'WebView2Loader.dll' or binary.exists():
+            shutil.copyfile(binary, folder / binary.name)
+
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+    env = dict(os.environ, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=(
+                   f'--remote-debugging-port={port} --remote-debugging-address=127.0.0.1'))
+    env.pop('WEBVIEW2_USER_DATA_FOLDER', None)
+    args = [str(folder / EXE.name)]
+    options = dict(cwd=folder, env=env, creationflags=subprocess.CREATE_NO_WINDOW)
+    proc = subprocess.Popen(args + (['--tray'] if start_hidden else []), **options)
+    try:
+        with sync_playwright() as pw:
+            if start_hidden:
+                wait_until(proc, lambda: (profile / 'webview').is_dir(), 'background start failed')
+                assert not main_window(proc.pid), 'background start showed the window'
+                subprocess.run(args, **options, check=True, timeout=12)
+            hwnd = wait_until(proc, lambda: main_window(proc.pid), 'main window was not shown')
+            page = connect_to_window(pw, proc, f'http://127.0.0.1:{port}')
+            status = page.evaluate("() => window.__TAURI_INTERNALS__.invoke('desk_api', {input:{action:'status'}})")
+            assert status['version'] == VERSION
+            assert status['nativeLoaded'] and status['nativeVersion'] == '1.8.72'
+            assert status['stage'] == 'DISCONNECTED' and not status['authorized']
+            assert status['trayAvailable']
+            assert (profile / 'workspace.redb').is_file()
+            assert any((profile / 'webview').iterdir()), 'WebView2 did not use the isolated data directory'
+            assert not (profile / 'runtime.json').exists()
+            assert_no_server(proc.pid)
+            if not start_hidden:
+                check_login(page)
+            if not USER.PostMessageW(hwnd, WM_CLOSE, 0, 0):
+                raise ctypes.WinError(ctypes.get_last_error())
+            wait_until(proc, lambda: not USER.IsWindowVisible(hwnd), 'WM_CLOSE did not hide the window')
+            # An installed copy that points at the portable profile must reopen
+            # this same process, without creating another account database.
+            local_app_data = parent / '用户 目录'
+            config = local_app_data / 'TelegramEnhance'
+            config.mkdir(parents=True)
+            (config / 'profile.txt').write_text(str(profile) + '\n', encoding='utf-8-sig')
+            (folder / 'installed.flag').touch()
+            installed = dict(options, env=dict(env, LOCALAPPDATA=str(local_app_data)))
+            subprocess.run(args, **installed, check=True, timeout=12)
+            wait_until(proc, lambda: USER.IsWindowVisible(hwnd), 'second launch failed to restore the same window')
+            assert not (config / 'data').exists()
+            page.get_by_role('button', name='退出应用').click()
+            page.get_by_role('button', name='确认退出').click(no_wait_after=True)
+            assert proc.wait(timeout=20) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
 
 
 if __name__ == '__main__':
-    with tempfile.TemporaryDirectory(prefix='telegram-enhance-') as tmp:
-        check_portable(Path(tmp))
-        root = Path(tmp) / '空白 工作区'
-        assert check(root, False) != check(root, False)
-    print(f'PASS: {VERSION}, direct GUI executable, portable assets, native library, Chrome, single instance and restart')
+    tmp = tempfile.TemporaryDirectory(prefix='telegram-enhance-')
+    try:
+        for mode in ('window', 'tray'):
+            parent = Path(tmp.name) / mode
+            parent.mkdir()
+            check_desktop(parent, start_hidden=mode == 'tray')
+    finally:
+        # The WebView2 subprocess can hold its cache open briefly after the host exits.
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                tmp.cleanup()
+                break
+            except PermissionError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(.2)
+    print(f'PASS: {VERSION}, embedded GUI, TDLib, native IPC, no TCP listener, tray, single instance and quit')

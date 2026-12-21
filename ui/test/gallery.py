@@ -1,6 +1,4 @@
 """Offline Chrome checks for the built media library. No Telegram or external images."""
-import os
-from pathlib import Path
 import sys
 
 from playwright.sync_api import expect, sync_playwright
@@ -147,11 +145,8 @@ def verify(page):
         return dict(items=items[start:start + body["limit"]], channels=[fixture.channel],
                     total=len(items), deletedCount=0, deletedToken="")
 
-    fixture.handle = handle
-    page.route("**/*", fixture.intercept)
-    page.on("pageerror", lambda e: fixture.errors.append(str(e)))
     page.set_default_timeout(5000)
-    page.goto(fixture.ORIGIN + "/#token=" + fixture.TOKEN)
+    fixture.mount(page, handle)
     cards = page.get_by_role("article")
     expect(cards).to_have_count(len(posts))
     preview = lambda name: page.get_by_role("button", name="预览 " + name, exact=True)
@@ -180,10 +175,9 @@ def verify(page):
     verify_preferences(page, first)
 
     shortcut = page.get_by_role("button", name="筛选频道 " + fixture.channel["title"])
-    with page.expect_request(lambda req: req.url.endswith("/api") and
-                             req.post_data_json.get("action") == "library" and
-                             req.post_data_json.get("chatId") == fixture.channel["id"]):
-        shortcut.click()
+    shortcut.click()
+    page.wait_for_function("""id => mockDesktop.completed.some(input =>
+        input.action === 'library' && input.chatId === id)""", arg=fixture.channel["id"])
     expect(shortcut).to_have_attribute("aria-pressed", "true")
     shortcut.click()
     expect(shortcut).to_have_attribute("aria-pressed", "false")
@@ -285,7 +279,6 @@ def verify(page):
 
 
 if __name__ == "__main__":
-    fixture.DIST = Path(os.getenv("TE_UI_DIST", fixture.DIST)).resolve()
     with sync_playwright() as pw:
         chrome = pw.chromium.launch(executable_path=str(fixture.CHROME) if fixture.CHROME.exists() else None)
         try:

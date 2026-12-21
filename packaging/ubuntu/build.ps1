@@ -2,15 +2,19 @@
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath "$PSScriptRoot\..\..").ProviderPath
 Set-Location -LiteralPath $root
-$env:CARGO_TARGET_DIR = Join-Path $root 'target'
-$tools = Join-Path $env:CARGO_TARGET_DIR 'ubuntu'
+$targetRoot = Join-Path $root 'target'
+$tools = Join-Path $targetRoot 'ubuntu'
+$env:CARGO_TARGET_DIR = Join-Path $tools 'cargo'
 $out = Join-Path $root 'out-ubuntu'
-foreach ($folder in $env:CARGO_TARGET_DIR, $tools, $out) {
+function Initialize-BuildDirectory([string]$folder) {
     if ((Test-Path -LiteralPath $folder) -and
         ((Get-Item -LiteralPath $folder).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw "Refusing to write through a redirected folder: $folder"
     }
     New-Item -ItemType Directory -Path $folder -Force | Out-Null
+}
+foreach ($folder in $targetRoot, $tools, $env:CARGO_TARGET_DIR, $out) {
+    Initialize-BuildDirectory $folder
 }
 
 function Invoke-BuildStep([string]$Tool, [string[]]$Options) {
@@ -60,9 +64,12 @@ Invoke-BuildStep 'tar.exe' @('-xf',$tdlib,'-C',$tools,'package/libtdjson.so','pa
 $env:PATH = "$tools\ziglang;$tools;$env:PATH"
 $env:CARGO_ZIGBUILD_CACHE_DIR = "$tools\zigbuild"
 $env:ZIG_GLOBAL_CACHE_DIR = "$tools\zig-cache"
-Invoke-BuildStep 'cargo' @('zigbuild','--release','--locked','--target',"$target.2.35")
+. "$PSScriptRoot\sysroot.ps1"
+
+# Tauri embeds ui/dist in the release binary.
 Invoke-BuildStep 'pnpm.cmd' @('--dir','ui','install','--frozen-lockfile')
 Invoke-BuildStep 'pnpm.cmd' @('--dir','ui','build')
+Invoke-BuildStep 'cargo' @('zigbuild','--release','--locked','--target',"$target.2.35")
 
 $name = "telegram-enhance_$($env:APP_VERSION)-1_amd64.deb"
 Invoke-BuildStep "$tools\nfpm.exe" @('package','--packager','deb','--config',"$PSScriptRoot\nfpm.yaml",'--target',"$tools\$name")

@@ -29,6 +29,7 @@ import {
 import { initialForm, type Form, type Picked } from './form'
 import type { Route, Rule, SourceKind, Subscription, Task } from './models'
 import Icon from './Icon.vue'
+import DirectoryField from './DirectoryField.vue'
 import Modal from './Modal.vue'
 import ChannelInput from './ChannelInput.vue'
 import MediaKindPicker from './MediaKindPicker.vue'
@@ -411,7 +412,7 @@ onUnmounted(() => window.removeEventListener('beforeunload', guard))
         </div>
         <fieldset class="pad stack form-stack" :disabled="busy || unresolved">
           <div class="grid">
-            <label class="field">本地目录<input v-model.trim="form.dir" required maxlength="400" /></label>
+            <DirectoryField label="本地目录" v-model="form.dir" />
             <label v-if="!once" class="field"
               >订阅名称（可选）<input v-model="form.name" maxlength="80" placeholder="留空自动命名"
             /></label>

@@ -1,4 +1,13 @@
-# V2 loopback protocol
+# Desktop command protocol
+
+## Desktop release 2.5
+
+The embedded interface calls Rust through Tauri 2 IPC. The application exposes no network endpoint.
+
+- `desk_api({ input })` dispatches a business command. The status response includes `trayAvailable`.
+- `pick_directory({ current })` returns a folder path or null on cancellation.
+- `open_telegram({ url })` accepts private Telegram post or comment links, album items and the Telegram developer portal. The system handles the link outside the app window.
+- `desk-request-quit` asks the interface for confirmation. The confirmed `quit` action stops the worker and closes TDLib.
 
 ## Changes in 2.3
 
@@ -30,7 +39,7 @@
 
 ## Requests and responses
 
-POST /api, JSON {action,...}. On non-2xx {error}. Include accountId and generation from status on every business request (all except status, config, connect, disconnect, logout, auth, resend, testProxy, quit, diagnostics). Recheck on account change. On success actions returning no value give {ok:true}. All times epoch seconds. Page params offset,limit. Operation IDs use crypto.randomUUID(), supplied by UI on create for safe recovery.
+Call `invoke("desk_api", {input: {action, ...}})`. The promise resolves with a JSON value or rejects with an error message. Include accountId and generation from status on every business request (all except status, config, connect, disconnect, logout, auth, resend, testProxy, quit, diagnostics). Recheck on account change. On success actions returning no value give {ok:true}. All times epoch seconds. Page params offset,limit. Operation IDs use crypto.randomUUID(), supplied by UI on create for safe recovery.
 
 - status returns auth fields plus {prefs:{dir:string,dup:'skip'|'keep',parallel:number,reserveMb:number,cacheMb:number},summary:{active:number,attention:number},version:string}. prefs fields use savePrefs {prefs}. diagnostics returns {root,version,nativeLoaded,cacheBytes,freeBytes}. clearCache returns {removed:number}. checkDir {dir} returns {freeBytes,exists:boolean,nonEmpty:boolean}. quit closes backend.
 - Reader actions via v2_reader, can use directly to preview/history/select. Subscription {id:string,name:string,source:string,kind:'channel'|'post',main:string[],comments:string[],range:'new'|'month'|'all',dir:string,dup:'skip'|'keep',filter:string,start:string,end:string,enabled:boolean,revision:number}. filter whitespace terms/tags all required. start/end HH:mm Beijing both blank for all day. Post range new=comments only, all=existing too. Responses add {chatId,channelTitle,state:'paused'|'watching'|'downloading'|'scheduled'|'scanning'|'attention'|'archived',saved:number,skipped:number,bytes:number,review:number,checked:number,nextAt:number,lastAt:number,issue:string,latest?:Task|null}.

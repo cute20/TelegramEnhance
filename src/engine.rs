@@ -766,7 +766,7 @@ impl App {
         Ok(())
     }
     fn completed(&self, w: &Work, mut receipt: Receipt, skipped: bool) -> Result<()> {
-        self.write(&w.session, |tx| {
+        let finished = self.write(&w.session, |tx| {
             let mut b: Batch = tx.need("batch", &w.task)?;
             let f = b
                 .files
@@ -793,8 +793,13 @@ impl App {
             tx.put("hash", &f.hash, &receipt)?;
             tx.del("queue", &f.id)?;
             tx.del("publishing", &w.key)?;
-            b.save(tx)
-        })
+            b.save(tx)?;
+            Ok(b.task.state == "completed")
+        })?;
+        if finished {
+            self.batch_finished.notify_one();
+        }
+        Ok(())
     }
 }
 

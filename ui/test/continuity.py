@@ -5,8 +5,6 @@ from playwright.sync_api import sync_playwright
 
 def run(page):
     api_calls = []
-    delayed = []
-    errors = []
     fixture.status.update(accountId="234567", displayName="测试", generation=1,
                           stage="READY", authorized=True, online=True,
                           pendingWrite=dict(operationId="original", action="saveRule"))
@@ -17,30 +15,21 @@ def run(page):
                               saved=0, skipped=0, bytes=0, review=0, checked=0, nextAt=1,
                               lastAt=1, issue="", latest=None))
 
-    def route(req):
-        if req.request.url.endswith("/api"):
-            v = req.request.post_data_json
-            api_calls.append(v["action"])
-            if v["action"] == "acknowledge":
-                assert v["operationId"] == "original"
-                fixture.status.pop("pendingWrite")
-                return req.fulfill(json=dict(rule=True, id="sub"))
-            if v["action"] == "inspectRecords":
-                return req.fulfill(json=dict(records=38, batches=2, files=7))
-            if v["action"] == "history":
-                cursor = v.get("cursor")
-                if cursor == "next":
-                    delayed.append(req)
-                    return
-                return req.fulfill(json=dict(channel=fixture.channel,
-                    items=[fixture.post(3 if not cursor else 1)],
-                    cursor=None if cursor else "next", done=bool(cursor)))
-        fixture.intercept(req)
+    def handle(v):
+        api_calls.append(v["action"])
+        if v["action"] == "acknowledge":
+            assert v["operationId"] == "original"
+            fixture.status.pop("pendingWrite")
+            return dict(rule=True, id="sub")
+        if v["action"] == "inspectRecords":
+            return dict(records=38, batches=2, files=7)
+        if v["action"] == "history":
+            number, cursor = {None: (3, "next"), "next": (2, "last"), "last": (1, None)}[v.get("cursor")]
+            return dict(channel=fixture.channel, items=[fixture.post(number)], cursor=cursor, done=cursor is None)
+        return fixture.handle(v)
 
-    page.route("**/*", route)
-    page.on("pageerror", lambda e: errors.append(str(e)))
     page.set_default_timeout(6500)
-    page.goto(fixture.ORIGIN + "/index.html#token=" + fixture.TOKEN)
+    fixture.mount(page, handle)
     button = lambda text: page.get_by_role("button", name=text, exact=True).first
     button("核对上次提交").click()
     button("编辑").wait_for()
@@ -52,21 +41,19 @@ def run(page):
     page.get_by_label("搜索频道或粘贴链接").fill("@example")
     button("预览并选文件").click()
     page.get_by_label("选中当前已读取的 1 帖").check()
-    with page.expect_request(lambda r: r.url.endswith("/api") and r.post_data_json.get("cursor") == "next"):
-        button("继续扫描全部").click()
+    page.evaluate("() => { mockDesktop.holdNext = input => input.cursor === 'next' }")
+    button("继续扫描全部").click()
+    page.wait_for_function("!!mockDesktop.release")
     button("下载任务").click()
     button("停止读取").wait_for()
-    assert len(delayed) == 1
-    with page.expect_response(lambda r: r.url.endswith("/api") and
-                              r.request.post_data_json.get("cursor") == "last"):
-        delayed[0].fulfill(json=dict(channel=fixture.channel, items=[fixture.post(2)],
-                                     cursor="last", done=False))
+    page.evaluate("mockDesktop.release()")
+    page.wait_for_function("mockDesktop.completed.some(input => input.cursor === 'last')")
     button("停止读取").wait_for(state="hidden")
     button("回到选帖").click()
     page.get_by_text("已选 1 帖 · 已读到末尾").wait_for()
     assert page.get_by_role("checkbox", name="日出与云海 · 第 3 辑").is_checked()
     assert not page.get_by_role("checkbox", name="日出与云海 · 第 2 辑").is_checked()
-    assert not errors and not fixture.errors, (errors, fixture.errors)
+    assert not fixture.errors, fixture.errors
     assert api_calls.count("history") == 3
 
 

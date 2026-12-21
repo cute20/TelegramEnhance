@@ -8,15 +8,17 @@ import {
   confirmAction,
   message,
   navigate,
+  openTelegram,
   refresh,
   route,
   toast,
   useBusy,
   usePoll,
 } from './session'
-import { bytes, type DirectoryCheck, dupNames, postLink, stamp, taskProgress, taskStates } from './logic'
+import { bytes, type DirectoryCheck, dupNames, postLink, stamp, taskProgress, taskStates, telegramLinks } from './logic'
 import type { Post, Task, TaskDetail, TaskRow, Subscription, Scan } from './models'
 import DownloadRow from './DownloadRow.vue'
+import DirectoryField from './DirectoryField.vue'
 import Modal from './Modal.vue'
 import Icon from './Icon.vue'
 import Pager from './Pager.vue'
@@ -52,7 +54,7 @@ const newDir = ref('')
 const restartPartial = ref(false)
 const locationNote = ref('')
 const locationError = ref('')
-const locationInput = ref<HTMLInputElement>()
+const locationInput = ref<InstanceType<typeof DirectoryField>>()
 const resultsPending = ref(false)
 const listArea = ref<HTMLElement>()
 const state = ref<Filter>('all'),
@@ -578,11 +580,9 @@ function forgetScan(scan: Scan) {
       <p class="alert" v-if="detail.issue">{{ detail.issue }}</p>
       <form v-if="editingDir" class="stack box pad" @submit.prevent="saveDirectory">
         <fieldset class="stack grow" :disabled="busy">
-          <label class="field">新的保存目录
-            <input ref="locationInput" v-model.trim="newDir" required maxlength="400" autocomplete="off"
-              :aria-invalid="!!locationError" aria-describedby="location-feedback"
-              @input="locationError = ''; locationNote = ''" />
-          </label>
+          <DirectoryField ref="locationInput" label="新的保存目录" v-model="newDir" autocomplete="off"
+            :aria-invalid="!!locationError" aria-describedby="location-feedback"
+            @update:model-value="locationError = ''; locationNote = ''" />
           <small>只修改这批未完成的文件。已保存文件和订阅的默认目录不变。</small>
           <template v-if="detail.partialBytes">
             <small>默认校验并复制 {{ bytes(detail.partialBytes) }} 的断点，原目录中的临时文件会保留。</small>
@@ -691,7 +691,8 @@ function forgetScan(scan: Scan) {
         <small v-if="!originalPost.complete">{{ originalPost.warning || '部分附件尚未读全。' }}</small>
         <p v-for="m in originalPost.main" :key="m.id">{{ m.name }} · {{ bytes(m.size) }}</p>
       </div>
-      <a v-if="postLink(originalPost)" :href="postLink(originalPost)" target="_blank" rel="noreferrer noopener">
+      <a v-if="postLink(originalPost)" :href="postLink(originalPost)" target="_blank" rel="noreferrer noopener"
+        @click="openTelegram($event, telegramLinks(originalPost)?.desktop)" @auxclick.middle="openTelegram">
         在 Telegram 打开原帖
       </a>
     </Modal>

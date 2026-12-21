@@ -1,11 +1,8 @@
-//! End-to-end desktop workflow against real HTTP routes. Only Telegram is simulated.
-use crate::{
-    Server,
-    app::{App, Remote, Session, now, uid},
-    router,
-};
+//! Offline end-to-end desktop workflow using a private stdio pipe.
+use crate::app::{App, Remote, Session, now};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
+use std::process::Stdio;
 use std::{
     env, fs,
     path::Path,
@@ -15,7 +12,11 @@ use std::{
     },
     time::Duration,
 };
-use tokio::{net::TcpListener, process::Command, time::timeout};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    process::Command,
+    time::timeout,
+};
 
 const SIZE: usize = 1024 * 1024 + 37;
 const FILE_ID: i32 = 7;
@@ -58,7 +59,7 @@ impl Remote for OfflineTelegram {
         })
     }
     async fn auth(&self, _: Value) -> Result<Value> {
-        bail!("No real authentication in the browser test")
+        bail!("No real authentication in the desktop test")
     }
     async fn read(&self, g: u64, v: Value) -> Result<Value> {
         ensure!(g == 1);
@@ -110,7 +111,7 @@ impl Remote for OfflineTelegram {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires a built ui/dist, Python Playwright, and Chrome or Chromium"]
-async fn browser_workflow() -> Result<()> {
+async fn desktop_workflow() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let ui = root.join("ui/dist");
     ensure!(
@@ -122,7 +123,7 @@ async fn browser_workflow() -> Result<()> {
     fs::create_dir(&downloads)?;
     fs::write(downloads.join(NAME), b"original")?;
 
-    // The optional link stays on loopback and only exercises the UI parser and request body.
+    // The optional link stays in the isolated test and only exercises the UI parser and request body.
     let link =
         env::var("TE_TEST_PRIVATE_POST").unwrap_or_else(|_| "https://t.me/c/987654321/42".into());
     let remote = Arc::new(OfflineTelegram {
@@ -137,43 +138,41 @@ async fn browser_workflow() -> Result<()> {
     }))
     .await?;
 
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
-    let host = listener.local_addr()?.to_string();
-    let token = uid();
-    let url = format!("http://{host}/#token={token}");
-    let routes = router(
-        Server {
-            app: app.clone(),
-            host,
-            token,
-        },
-        &ui,
-    );
-    let server = tokio::spawn(async move { axum::serve(listener, routes).await });
     let worker = tokio::spawn(app.clone().worker());
     let monitor = tokio::spawn(app.clone().monitor());
-
-    let result = timeout(
-        Duration::from_secs(90),
-        Command::new(env::var_os("PYTHON").unwrap_or_else(|| "python".into()))
+    let result = timeout(Duration::from_secs(90), async {
+        let mut child = Command::new(env::var_os("PYTHON").unwrap_or_else(|| "python".into()))
             .arg(root.join("tests/workflow.py"))
-            .env("TE_BROWSER_URL", url)
             .env("TE_TEST_PRIVATE_POST", link)
+            .env("TE_UI_DIST", ui)
             .env("PYTHONUTF8", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
             .kill_on_drop(true)
-            .status(),
-    )
+            .spawn()?;
+        let mut input = child.stdin.take().context("missing command input")?;
+        let mut lines =
+            BufReader::new(child.stdout.take().context("missing command output")?).lines();
+        while let Some(line) = lines.next_line().await? {
+            let request: Value = serde_json::from_str(&line)?;
+            let reply = match app.call(request).await {
+                Ok(data) => json!({"ok":data}),
+                Err(e) => json!({"error":e.to_string()}),
+            };
+            let mut encoded = serde_json::to_vec(&reply)?;
+            encoded.push(b'\n');
+            input.write_all(&encoded).await?;
+            input.flush().await?;
+        }
+        ensure!(child.wait().await?.success(), "Desktop workflow failed");
+        Ok::<_, anyhow::Error>(())
+    })
     .await;
 
     app.stop();
-    server.abort();
-    let _ = server.await;
     timeout(Duration::from_secs(8), worker).await??;
     timeout(Duration::from_secs(8), monitor).await??;
-    ensure!(
-        result.context("Browser test timed out")??.success(),
-        "Browser test failed"
-    );
+    result.context("Desktop workflow timed out")??;
 
     assert_eq!(remote.comment_calls.load(Ordering::Relaxed), 0);
     assert_eq!(remote.completed.load(Ordering::Relaxed), 1);

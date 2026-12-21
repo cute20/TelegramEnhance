@@ -1,0 +1,12 @@
+file,sha256,libraries
+pool/main/a/atk1.0/libatk1.0-0_2.36.0-3build1_amd64.deb,598b522b64a20c9a3ea44fa816b539976c39d41bf2bccd104fed49954638f0f9,atk:atk-1.0
+pool/main/c/cairo/libcairo-gobject2_1.16.0-5ubuntu2_amd64.deb,80d573ebbec310a7b321511ab0931f5f5819e7489b5a9cc6d7cba38aec48639e,cairo-gobject
+pool/main/c/cairo/libcairo2_1.16.0-5ubuntu2_amd64.deb,6228077211e5d5c6e85d741b37604fbcfaf2873321ce83f0f75742f8a2a0a578,cairo
+pool/main/d/dbus/libdbus-1-3_1.12.20-2ubuntu4_amd64.deb,308399c66f0f35671933a61b0110a815156c77fa4d3cab11671d8f0e1648896c,dbus-1
+pool/main/g/gdk-pixbuf/libgdk-pixbuf-2.0-0_2.42.8+dfsg-1_amd64.deb,f8b84c5c58df5d4262240f617659724a44a7d1d72a9c75a0f86a71ab1de2122d,gdk-pixbuf-2.0:gdk_pixbuf-2.0
+pool/main/g/glib2.0/libglib2.0-0_2.72.1-1_amd64.deb,e15c608b6a6547898ea83051f30226e7ceacb806da9c75f7d890511fa6e5e762,gio-2.0 glib-2.0 gobject-2.0
+pool/main/g/gtk+3.0/libgtk-3-0_3.24.33-1ubuntu1_amd64.deb,574ca288cdd2c76e7afaf783a4403e3b011c227709f2c95abe0268d7db68fb94,gtk+-3.0:gtk-3 gdk-3.0:gdk-3 gdk-x11-3.0:gdk-3
+pool/main/w/webkit2gtk/libjavascriptcoregtk-4.1-0_2.50.4-0ubuntu0.22.04.1_amd64.deb,0ae5cb6fb7041e1fc5e593a9a3415b9ae5a3ff0cfdef6be14e9f8c293718fa52,javascriptcoregtk-4.1
+pool/main/p/pango1.0/libpango-1.0-0_1.50.6+ds-2_amd64.deb,e62113cba8cff6c4ffae3b1bea17ba8548ce4e7448153b5a4565d9d2616a717b,pango:pango-1.0
+pool/universe/libs/libsoup3/libsoup-3.0-0_3.0.5-1_amd64.deb,a234f4a2120b6c2d2abe8887d7e15c9ca18cd186d8d227757693aa71699f2d44,libsoup-3.0:soup-3.0
+pool/universe/w/webkit2gtk/libwebkit2gtk-4.1-0_2.50.4-0ubuntu0.22.04.1_amd64.deb,f1836c87c10ae3d0d352d996c63e0bb40a80537533075f688ff4eeb9d50f3952,webkit2gtk-4.1

@@ -1,32 +1,34 @@
-# Telegram 资源台 · Rust 下载版
+# Telegram 资源台 · 桌面版
 
-支持 Windows x64 和 Ubuntu 桌面版 amd64。本机服务使用 Rust 和 TDLib，页面使用 Vue 3。支持资源库、单次下载、频道或主帖订阅、机器人采集、下载队列与断点恢复。
+资源台提供媒体检索、单次下载、自动订阅、机器人采集和断点恢复。Rust 负责 Telegram 连接和下载，Tauri 2 在独立窗口中显示内嵌的 Vue 3 界面。启动时不打开浏览器，也不监听本机服务端口。
 
 ## 使用
 
 ### Windows x64
 
-双击 `out\TelegramEnhance.exe`。移动程序时请复制整个 `out` 文件夹，保留同级的 `tdjson.dll`、`ui` 和许可文件。账号和任务保存在与 `out` 同级的 `local`，敏感设置由当前 Windows 用户的 DPAPI 保护。
+- **安装版** 运行 `out-windows\TelegramEnhance_2.5.0_x64-setup.exe`，从桌面或开始菜单打开。首次安装时，若要沿用便携版的登录、订阅和断点，点击「选择原 local 文件夹」，选中包含 `workspace.redb` 的原目录。应用直接使用该目录，请保留它。全新安装默认将数据存放在 `%LOCALAPPDATA%\TelegramEnhance\data`。卸载会保留用户数据。
+- **便携版** 双击 `out\TelegramEnhance.exe`。保留同目录的 DLL 与许可文件。程序自动使用与 `out` 同级的 `local`，原地升级无需选择目录。
+- 两个版本都使用系统 WebView2 运行时，安装程序会在缺失时联网安装。敏感设置由当前 Windows 用户的 DPAPI 保护。
 
 ### Ubuntu 桌面版 amd64
 
-面向 Ubuntu 22.04 及以上版本的 Intel 或 AMD 64 位桌面。只需把一个 `.deb` 文件复制到 Ubuntu，在它所在的文件夹打开终端。以下示例使用 2.4.1 版，更新时请替换为实际文件名。
+适用于 Ubuntu 22.04 及以上版本的 Intel 或 AMD 64 位桌面。在安装包所在目录执行以下命令。
 
 ```bash
-sudo apt install ./telegram-enhance_2.4.1-1_amd64.deb
+sudo apt install ./telegram-enhance_2.5.0-1_amd64.deb
 ```
 
-安装后在应用菜单搜索「Telegram 资源台」或「TelegramEnhance」，也可在普通用户的终端运行 `telegram-enhance`。首次使用要在 Ubuntu 上单独登录 Telegram，并允许应用访问已解锁的桌面密钥环。此包需要图形桌面和浏览器，未面向无桌面的服务器。
+安装后在应用菜单搜索「Telegram 资源台」，也可在普通用户的终端运行 `telegram-enhance`。应用使用系统 WebKitGTK 4.1，需要图形桌面。请在 Ubuntu 上单独登录 Telegram，并允许应用访问已解锁的桌面密钥环。
 
 应用数据默认保存在 `~/.local/share/telegram-enhance`。若设置了绝对路径 `XDG_DATA_HOME`，则使用该目录下的 `telegram-enhance`。请保留对应的桌面密钥环条目。选择环境变量代理时，程序依次读取 `https_proxy`、`http_proxy`、`all_proxy`，也识别同名大写变量。需要认证的代理请在设置中手动填写。
 
 ### 两个平台通用
 
-- 日常运行不需要安装 Rust、Node.js 或 Java。首次从 Git 获取源码时，请先按照下方说明构建。版本号见「设置 → 本机服务」。
-- 启动程序在回环地址使用随机端口打开浏览器。需要新标签页时再次启动，已有后台会复用。不要把启动链接或运行标记分享给别人。不要用固定端口或直接打开打包后的 HTML。
-- 第一次使用需配置自己的 Telegram API ID、API Hash，选择联网方式并完成账号验证。使用时请遵守 Telegram 的使用条件和来源权限。
-- 关闭网页后下载仍继续。点左侧栏「设置」上方的「退出应用」，确认后即可停止后台下载和订阅检查。侧栏收起时点电源图标，手机上该图标在页面右上角。正常退出保留账号和任务。断开不会注销。注销将需要重新登录。
-- `--home` 可指定独立的可写数据目录，Ubuntu 上应使用当前用户所有、权限为 700 的目录。`--no-browser` 可关闭自动打开网页。请勿在两个系统间复制登录数据，也不要指向旧 Java 项目的数据目录。
+- 无需安装 Rust、Node.js 或 Java。版本号在「设置 → 应用信息」中查看。首次使用需配置自己的 Telegram API ID、API Hash，选择联网方式并完成账号验证。使用时请遵守 Telegram 的使用条件和来源权限。
+- **关闭窗口** 默认收起到托盘，下载与订阅继续运行。单击托盘图标或重新启动程序即可找回原窗口。部分 Linux 桌面不显示托盘图标，可以再次启动应用。若系统托盘创建失败，关窗时会询问是否退出。
+- **退出应用** 在左侧栏或托盘菜单中选择并确认。正常退出会保留登录和下载进度，注销后则需重新登录。
+- 在托盘菜单中可自行启用「登录系统后在后台启动」或「下载完成时通知」。通知只提示当前队列完成，不显示频道名和文件名。
+- `--home` 可指定独立数据目录。指定后不提供登录自启动设置。Ubuntu 应使用当前用户所有、权限为 700 的目录。请勿在不同系统间复制登录数据，也不要指向旧 Java 数据目录。
 
 ## 下载与订阅
 
@@ -45,7 +47,7 @@ sudo apt install ./telegram-enhance_2.4.1-1_amd64.deb
 
 ### 跨天下载
 
-只关浏览器标签页，后台仍会下载。要关机时，先点「退出应用」并等程序退出。下次用原账号打开，程序会校验未完成文件的断点，从已确认的位置继续。已完成的文件无需重下。手动暂停的任务或订阅需要手动恢复。
+关闭到托盘后，后台仍会下载。要关机时，先点「退出应用」并等程序退出。下次用原账号打开，程序会校验未完成文件的断点，从已确认的位置继续。已完成的文件无需重下。手动暂停的任务或订阅需要手动恢复。
 
 保留应用数据目录和下载目录里的 `.telegram-*.part` 临时文件。断点记录在本机，每写完一个数据块就更新一次。点「详情」可查看未完成文件已经写入的大小。若磁盘离线、断点文件损坏或原消息已失效，先检查「待我处理」里的提示。
 
@@ -53,14 +55,14 @@ sudo apt install ./telegram-enhance_2.4.1-1_amd64.deb
 
 - 在资源库按 `/` 聚焦搜索框。点左栏的频道名只看该频道，再点一次取消。窄屏或侧栏收起时，可从「筛选」选择频道。「只看有新增媒体的帖子」也在这里。
 - 点媒体类型切换图片、视频等类别。右侧三个图标分别切换卡片、大图和列表。点封面可全屏查看，点标题查看主帖详情，点纸飞机跳转 Telegram。
-- 桌面端点左上角的侧栏图标可收起导航。设置旁的月亮或太阳切换深浅主题。窄屏使用底部导航，主题按钮移至顶部。当前浏览器会为同一访问地址记住主题、侧栏和视图偏好。
+- 桌面端点左上角的侧栏图标可收起导航。设置旁的月亮或太阳切换深浅主题。窄屏使用底部导航，主题按钮移至顶部。应用会在本机记住主题、侧栏和视图偏好。
 - 下载总览按任务筛选状态。同一订阅中有批次需要处理时，会优先显示在「待我处理」。从订阅页点「查看下载记录」可逐批筛选。进度条按字节计算。
 
 ### 2.2 的操作变化
 
 - 订阅输入 `#旅行` 时匹配完整标签，输入 `旅行` 时匹配正文关键词。空格隔开的条件要同时成立。已跟踪主帖的文案如果改变，系统会按当前内容重新判断是否下载新评论。重叠订阅会提示核对，完全相同的配置可打开已有订阅。「立即检查」分开显示本次读取的一页与累计结果。
 - 下载任务详情可按文件查看原帖，确认文件缺失后可单独补下载。磁盘离线时请先接回原盘。部分早期记录缺少相册归属信息，无法核对的文件不提供回帖入口。
-- 单次下载的频道扫描可在页面切换时继续，关闭网页后可以从任务页恢复已保存的选择。实际下载和订阅由本机服务执行。提交后断开或重启，先点「核对上次提交」。导入频道时若回执未确认，程序先核对哪些帖子已经收录。
+- 单次下载的频道扫描可在页面切换时继续，重新启动后可以从任务页恢复已保存的选择。实际下载和订阅由 Rust 后台执行。提交后断开或重启，先点「核对上次提交」。导入频道时若回执未确认，程序先核对哪些帖子已经收录。
 - 主帖附件和评论可以分别多选媒体类型。若机器人在同一条消息里换了文件，自动翻页会停止，请核对后重新勾选。普通翻页不受影响。
 - 在设置中点击「检查记录完整性」，可以只读检查本账号的记录和队列关联。
 
@@ -79,16 +81,16 @@ sudo apt install ./telegram-enhance_2.4.1-1_amd64.deb
 
 ## 构建与验证
 
-源码构建需要 Windows x64 Rust stable、Node.js 22.12+ 和 pnpm 11。使用 GNU 工具链需提供兼容的汇编和链接工具，使用 MSVC 需安装 C++ 构建工具和 Windows SDK。
+源码构建需要 Windows x64 Rust stable、Node.js 22.12+ 和 pnpm 11。GNU 工具链还需要 MinGW 的 windres，支持在 PATH 中查找，或将 w64devkit 放在与 CARGO_HOME 同级的目录，或指定 W64DEVKIT_HOME。使用 MSVC 需安装 C++ 构建工具和 Windows SDK。
 
 两个打包命令都在 Windows 上运行，在项目根目录双击对应脚本即可。
 
 | 目标平台 | 命令 | 产物 |
 | --- | --- | --- |
-| Windows x64 | `.\build.cmd` | `out\TelegramEnhance.exe` 和同目录的运行文件 |
+| Windows x64 | `.\build.cmd` | `out-windows\TelegramEnhance_<版本>_x64-setup.exe` 和 `out\` 便携版 |
 | Ubuntu 桌面版 amd64 | `.\build-ubuntu.cmd` | `out-ubuntu\telegram-enhance_<版本>-1_amd64.deb` |
 
-Windows 构建会运行测试。更新前先点「退出应用」退出正在运行的 Windows 应用。Ubuntu 构建通过 rustup 添加 Linux 编译目标，下载并校验 Zig、[cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild)、[nFPM](https://nfpm.goreleaser.com/docs/configuration/) 和 Linux 版 TDLib。构建工具缓存在 `target\ubuntu`，无需安装 Ubuntu、WSL 或 Docker。交叉编译过程不运行 Ubuntu 程序，也不会更新 Windows 发布目录。
+Windows 构建会运行测试，下载并校验 NSIS 和 WebView2 引导程序，构建安装包。更新前先点「退出应用」退出正在运行的 Windows 应用。Ubuntu 构建通过 rustup 添加 Linux 编译目标，下载并校验 Zig、[cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild)、[nFPM](https://nfpm.goreleaser.com/docs/configuration/)、GTK/WebKitGTK 交叉编译依赖和 Linux 版 TDLib。构建工具缓存在 `target\ubuntu`，无需安装 Ubuntu、WSL 或 Docker。交叉编译过程不运行 Ubuntu 程序，也不会更新 Windows 发布目录。
 
 **Windows 开发运行**。首次准备开发资源，或修改了前端代码后，执行第一行。仅修改 Rust 代码时直接执行第二行。Cargo 会编译并启动开发版，和发布版共用当前目录下的 `local`。需要独立测试时可使用 `cargo run --locked -- --home "D:\TestDesk"`。
 
@@ -106,15 +108,16 @@ cargo test --locked
 
 自动化测试使用隔离目录、受控的消息与网络回执。原生测试检查加载、授权准备、本机模拟代理握手和关闭。自动化测试不使用正式账号，真实频道权限和机器人响应需要登录后核验。详见 [协议](./API.md) 和 [依赖说明](./NOTICE.md)。
 
-构建后可另跑七组浏览器测试。需 Python 3.10+、Playwright 和 Chrome 或 Playwright Chromium。前五组验证界面交互。第六组运行真实 Rust 服务、工作线程及文件写入，只模拟 Telegram 网络。第七组在临时空目录启动发布程序，检查访问控制、登录表单、单实例和重启。
+以下测试需要 Python 3.10+、Playwright 和 Chrome 或 Playwright Chromium。前七组用模拟桌面命令验证界面交互。第八组通过标准输入输出连接真实 Rust 工作线程和文件写入，仅模拟 Telegram 网络。最后一组在临时目录运行 Windows 桌面包，验证内嵌界面、原生通信、托盘、单实例和退出。
 
 ```powershell
 python ui/test/browser.py
 python ui/test/continuity.py
+python ui/test/gallery.py
 python ui/test/library_recovery.py
 python ui/test/rule_posts.py
 python ui/test/task_recovery.py
 python ui/test/task_groups.py
-cargo test --locked browser_workflow -- --ignored --nocapture
+cargo test --locked desktop_workflow -- --ignored --nocapture
 python tests/packaged.py
 ```

@@ -1,15 +1,10 @@
 """Run the compiled subscription browser with synthetic, read-only API responses."""
-import os
-from pathlib import Path
-from urllib.parse import urlsplit
+import browser as fixture
 
 from playwright.sync_api import expect, sync_playwright
 
-DIST = Path(os.getenv('TE_UI_DIST', Path(__file__).resolve().parents[1] / 'dist')).resolve()
-CHROME = Path('C:/Program Files/Google/Chrome/Application/chrome.exe')
-ORIGIN = 'http://127.0.0.1:60213'
 CHAT = '-10012345'
-errors, calls = [], []
+calls = []
 
 
 def rule(i, archived=False):
@@ -58,34 +53,16 @@ def handle(req):
         assert req['post']['id'] == 'album-1'
         later = req['cursor'] == 'more'
         if later and calls.count('comments') == 2:
-            return dict(error='模拟失联')
+            raise fixture.CommandError('模拟失联')
         return dict(items=[file(4, 'comment', 'video')] if later
                     else [file(2, 'comment'), file(3, 'comment', 'video')],
                     done=later, hasDiscussion=True, cursor=None if later else 'more')
     raise AssertionError(f'Unexpected action {action}')
 
 
-def intercept(route):
-    try:
-        req = route.request
-        assert req.url.startswith(ORIGIN + '/')
-        path = urlsplit(req.url).path
-        if path == '/api':
-            result = handle(req.post_data_json)
-            return route.fulfill(json=result, status=400 if 'error' in result else 200)
-        asset = DIST / (path[1:] or 'index.html')
-        assert asset.resolve().is_relative_to(DIST)
-        return route.fulfill(path=asset)
-    except Exception as err:
-        errors.append(repr(err))
-        route.abort()
-
-
 def check(page):
     page.set_default_timeout(4000)
-    page.route('**/*', intercept)
-    page.on('pageerror', lambda err: errors.append(str(err)))
-    page.goto(ORIGIN + '/#token=test')
+    fixture.mount(page, handle)
     click = lambda label: page.get_by_role('button', name=label, exact=True).first.click()
     detail = page.locator('#detail')
     dialog = page.get_by_role('dialog')
@@ -144,12 +121,12 @@ def check(page):
     linked(999)
     expect(page.get_by_text('当前账号找不到这条订阅')).to_be_visible()
     expect(detail).not_to_be_visible()
-    assert not errors, errors
+    assert not fixture.errors, fixture.errors
 
 
 if __name__ == '__main__':
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(executable_path=str(CHROME) if CHROME.is_file() else None)
+        browser = playwright.chromium.launch(executable_path=str(fixture.CHROME) if fixture.CHROME.is_file() else None)
         try:
             check(browser.new_page(locale='zh-CN', service_workers='block'))
             print('Passed subscription navigation, read-only posts, comment retries and narrow dialogs.')

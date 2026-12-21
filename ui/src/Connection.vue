@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { api, confirmAction, refresh, useBusy } from './session'
+import { api, confirmAction, openTelegram, refresh, useBusy } from './session'
 import type { Status } from './models'
 import Icon from './Icon.vue'
 const props = defineProps<{ current: Status }>()
@@ -187,7 +187,8 @@ function command(action: 'auth' | 'resend' | 'disconnect' | 'logout') {
     <form v-if="step === 1" class="stack" @submit.prevent="next">
       <p>
         使用你在
-        <a href="https://my.telegram.org" target="_blank" rel="noreferrer">Telegram 开发者页面</a>
+        <a href="https://my.telegram.org" target="_blank" rel="noopener noreferrer"
+          @click="openTelegram" @auxclick.middle="openTelegram">Telegram 开发者页面</a>
         创建的应用凭据。稍后用自己的账号登录。
       </p>
       <label class="field"
@@ -210,7 +211,7 @@ function command(action: 'auth' | 'resend' | 'disconnect' | 'logout') {
           :required="!current.hasApiHash"
       /></label>
       <div class="spread">
-        <small>凭据只交给本机服务处理。</small
+        <small>资源台使用这组凭据连接 Telegram。</small
         ><button type="submit" class="primary">下一步<Icon name="right" /></button>
       </div>
     </form>

@@ -4,6 +4,7 @@ import { useWorkspaceApi, refresh, useBusy, toast, confirmAction } from './sessi
 import { bytes, dupNames } from './logic'
 import type { Status } from './models'
 import Connection from './Connection.vue'
+import DirectoryField from './DirectoryField.vue'
 import Icon from './Icon.vue'
 const api = useWorkspaceApi()
 const props = defineProps<{ current: Status }>()
@@ -97,9 +98,7 @@ function clear() {
       <form class="box pad stack" @submit.prevent="save">
         <h3 class="sectionTitle"><Icon name="folder" />下载偏好</h3>
         <fieldset class="stack" :disabled="busy">
-          <label class="field"
-            >默认保存目录<input required v-model.trim="prefs.dir" @input="directory = ''" maxlength="400"
-          /></label>
+          <DirectoryField label="默认保存目录" v-model="prefs.dir" @update:model-value="directory = ''" />
           <div class="actions">
             <button
               type="button"
@@ -149,7 +148,7 @@ function clear() {
       <div class="stack">
         <Connection id="connection" tabindex="-1" :current="current" />
         <section class="box pad stack">
-          <h3 class="sectionTitle"><Icon name="info" />本机服务 · {{ current.version }}</h3>
+          <h3 class="sectionTitle"><Icon name="info" />应用信息 · {{ current.version }}</h3>
           <template v-if="diagnostics">
             <dl>
               <dt>数据位置</dt>
@@ -157,7 +156,7 @@ function clear() {
               <dt>可用磁盘空间</dt>
               <dd>{{ bytes(diagnostics.freeBytes) }}</dd>
               <dt>缩略图位置</dt>
-              <dd>{{ diagnostics.root }}\thumbnails</dd>
+              <dd>{{ diagnostics.root }}{{ current.platform === 'windows' ? '\\' : '/' }}thumbnails</dd>
               <dt>缩略图占用</dt>
               <dd>{{ bytes(diagnostics.cacheBytes) }}</dd>
               <dt>TDLib</dt>
@@ -166,7 +165,7 @@ function clear() {
             <small>上次检查 {{ savedAt }}</small>
           </template>
           <div class="actions">
-            <button :disabled="busy" @click="run(inspect)">检查服务</button>
+            <button :disabled="busy" @click="run(inspect)">检查运行状态</button>
             <button :disabled="busy" @click="run(verifyRecords)">检查记录完整性</button>
             <button :disabled="busy" @click="clear">清理缩略图缓存</button>
           </div>

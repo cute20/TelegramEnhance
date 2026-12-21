@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import type { LibraryPost, Media, Post } from './models'
 import { telegramLinks } from './logic'
-import { status } from './session'
+import { openTelegram, status } from './session'
 import Icon from './Icon.vue'
 
 const props = defineProps<{ post: Post | LibraryPost; media?: Media; compact?: boolean }>()
@@ -13,14 +13,6 @@ const label = computed(() => {
   return '在 Telegram 查看' + area + '「' + props.media.name + '」'
 })
 
-// Keep the ordinary https link for copying, opening a new tab and systems
-// without a registered handler. Only a plain click requests the native app.
-function openDesktop(event: MouseEvent) {
-  if (!status.value?.hasTelegramHandler || !links.value || event.button !== 0 ||
-      event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
-  window.location.assign(links.value.desktop)
-  event.preventDefault()
-}
 </script>
 
 <template>
@@ -33,7 +25,8 @@ function openDesktop(event: MouseEvent) {
     :title="label + (status?.hasTelegramHandler ? ' · 按住 Ctrl 点击可打开 t.me 链接' : '')"
     target="_blank"
     rel="noopener noreferrer"
-    @click="openDesktop"
+    @click="openTelegram($event, links.desktop)"
+    @auxclick.middle="openTelegram"
   ><Icon name="plane" /><span>在 Telegram 查看</span></a>
 </template>
 

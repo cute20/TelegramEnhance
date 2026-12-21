@@ -16,6 +16,7 @@ export interface Preferences {
 export interface Status {
   platform: string
   hasTelegramHandler?: boolean
+  trayAvailable: boolean
   pendingWrite?: { action: 'create' | 'saveRule'; operationId: string } | null
   backgroundError?: string | null
   nativeLoaded: boolean

@@ -1,6 +1,4 @@
 """Offline Chrome checks for channel previews, import recovery, browsing and edited bot messages."""
-import os
-from pathlib import Path
 import sys
 
 from playwright.sync_api import expect, sync_playwright
@@ -114,25 +112,23 @@ def handle(body):
     return default_handle(body)
 
 
-def intercept(route):
-    if route.request.url == fixture.ORIGIN + "/api":
-        body = route.request.post_data_json
-        requests.append(body)
-        if body["action"] == "syncPost" and body["id"] == "2":
-            post = next(p for p in fixture.library if p["id"] == "2")
-            if post["sourceStatus"] == "available":
-                post["sourceStatus"] = "unavailable"
-                return route.fulfill(status=400, json={"error": "暂时无法读取主帖。"})
-        if body["action"] == "resolve" and body["source"] == expired:
-            return route.fulfill(status=400, json={"error": "邀请链接已失效，请选择其他频道。"})
-        if body["action"] == "import" and not imports:
-            imports.append([p["id"] for p in body["posts"]])
-            fixture.library.extend(body["posts"][:2])
-            return route.abort()
-        if body["action"] == "library" and "checkImported" in body and not checks:
-            checks.append(body["checkImported"])
-            return route.abort()
-    return fixture.intercept(route)
+def simulate_failures(body):
+    requests.append(body)
+    if body["action"] == "syncPost" and body["id"] == "2":
+        post = next(p for p in fixture.library if p["id"] == "2")
+        if post["sourceStatus"] == "available":
+            post["sourceStatus"] = "unavailable"
+            raise fixture.CommandError("暂时无法读取主帖。")
+    if body["action"] == "resolve" and body["source"] == expired:
+        raise fixture.CommandError("邀请链接已失效，请选择其他频道。")
+    if body["action"] == "import" and not imports:
+        imports.append([p["id"] for p in body["posts"]])
+        fixture.library.extend(body["posts"][:2])
+        raise fixture.LostReply
+    if body["action"] == "library" and "checkImported" in body and not checks:
+        checks.append(body["checkImported"])
+        raise fixture.LostReply
+    return handle(body)
 
 
 def expect_telegram(view, href):
@@ -205,9 +201,7 @@ def verify_deleted_posts(page):
 
 def verify(page):
     page.set_default_timeout(5000)
-    page.route("**/*", intercept)
-    page.on("pageerror", lambda error: fixture.errors.append(str(error)))
-    page.goto(fixture.ORIGIN + "/#token=" + fixture.TOKEN)
+    fixture.mount(page, simulate_failures)
     button = lambda name: page.get_by_role("button", name=name, exact=True).first
     click = lambda name: button(name).click()
     dialog = page.get_by_role("dialog")
@@ -289,19 +283,12 @@ def verify(page):
     click("只看这条主帖")
     expect(single).not_to_be_checked()
     # Hold the first history response until the user asks to pause.
-    pending = []
-    def pause_first(route):
-        if route.request.post_data_json["action"] == "history" and not pending:
-            pending.append(route)
-            return
-        route.fallback()
-    page.route(fixture.ORIGIN + "/api", pause_first)
-    with page.expect_request(lambda r: r.url == fixture.ORIGIN + "/api" and r.post_data_json["action"] == "history"):
-        click("预览整个频道")
+    page.evaluate("() => { mockDesktop.holdNext = input => input.action === 'history' }")
+    click("预览整个频道")
+    page.wait_for_function("!!mockDesktop.release")
     click("暂停读取")
-    intercept(pending[0])
+    page.evaluate("mockDesktop.release()")
     expect(dialog).to_contain_text("频道尚未读完 · 12 帖")
-    page.unroute(fixture.ORIGIN + "/api", pause_first)
     click("继续读取全部")
     expect(dialog).to_contain_text("频道已读完 · 21 帖")
     expect(select_all).to_be_enabled()
@@ -355,7 +342,7 @@ def verify(page):
     click("继续选帖")
     expect(button("收录所选 5 帖")).not_to_be_visible()
     click("核对收录结果")
-    expect(dialog).to_contain_text("本机服务未响应")
+    expect(dialog).to_contain_text("应用未响应")
     expect(button("收录所选 5 帖")).not_to_be_visible()
     click("核对收录结果")
     expect(button("收录所选 3 帖")).to_be_enabled()
@@ -370,6 +357,11 @@ def verify(page):
     second = page.get_by_role("article").filter(has_text=source[1]["title"])
     origin = "https://t.me/c/123456/1"
     expect_telegram(first, origin)
+    link = first.locator(f'a[href="{origin}"]')
+    link.click()
+    link.click(modifiers=["Control"])
+    link.click(button="middle")
+    assert page.evaluate("mockDesktop.opened") == ["tg://privatepost?channel=123456&post=1", origin, origin]
     click("列表")
     expect_telegram(second, "https://t.me/c/123456/2")
     fixture.screen(page, "library-list")
@@ -460,10 +452,9 @@ def verify(page):
 
 
 if __name__ == "__main__":
-    fixture.DIST = Path(os.getenv("TE_UI_DIST", fixture.DIST)).resolve()
-    fixture.handle = handle
     fixture.failed = fixture.lose_response = False
-    fixture.status.update(authorized=True, stage="READY", online=True, accountId="sample", generation=3)
+    fixture.status.update(authorized=True, stage="READY", online=True, accountId="sample", generation=3,
+                          hasTelegramHandler=True)
     with sync_playwright() as pw:
         chrome = pw.chromium.launch(executable_path=str(fixture.CHROME) if fixture.CHROME.exists() else None)
         try:

@@ -75,7 +75,7 @@ pub(crate) struct PendingDeletions {
     updates: Deletions,
 }
 
-// A dropped HTTP response can leave a still-running import. Reconcile only
+// A dropped command response can leave a still-running import. Reconcile only
 // after that writer has finished. Ordinary library reads remain independent.
 static IMPORT_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -307,7 +307,7 @@ impl Entry {
     }
 
     /// A complete head-to-end walk of the *same* thread is the only proof of
-    /// absence. A partial page, a lost discussion or stale HTTP reply is not.
+    /// absence. A partial page, a lost discussion or stale command reply is not.
     fn merge(&mut self, tx: &mut Tx, fresh: Option<V>, page: V) -> Result<()> {
         let id = self.id().to_owned();
         if let Some(post) = fresh {

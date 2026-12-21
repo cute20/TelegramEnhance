@@ -427,7 +427,7 @@ defineExpose({ read, stop, save, reset, busy, loaded, title })
         </div>
         <small v-if="unknown">有 {{ unknown }} 条主帖发布时间未知，未自动纳入。</small>
         <PostSelection :posts="eligible" :done="h.done" v-model="h.selected" :disabled="busy" />
-        <p class="sub">切换页面后可在「下载任务」查看进度。关闭网页会停止读取，已保存的进度可继续。读取更多不会扩大已选范围。</p>
+        <p class="sub">切换页面后可在「下载任务」查看进度。退出应用会停止读取，重新打开后可从已保存的位置继续。读取更多不会扩大已选范围。</p>
       </template>
       <p v-else class="break">{{ posts[0]?.title }}</p>
       <template v-if="posts.length && !busy && (!started || remaining.length)">

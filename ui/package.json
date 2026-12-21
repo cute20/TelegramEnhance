@@ -1,17 +1,16 @@
 {
   "name": "resource-desk",
   "private": true,
-  "version": "2.4.1",
+  "version": "2.5.0",
   "packageManager": "pnpm@11.25.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
     "typecheck": "vue-tsc --noEmit",
     "test": "node --experimental-strip-types --test test/*.test.mjs",
-    "build": "vue-tsc --noEmit && vite build",
-    "preview": "vite preview"
+    "build": "vue-tsc --noEmit && vite build"
   },
   "dependencies": {
+    "@tauri-apps/api": "^2.13.0",
     "vue": "^3.5.44"
   },
   "devDependencies": {

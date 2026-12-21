@@ -1,6 +1,4 @@
 """Exercise recovery and combined library filters in Chrome with local fixtures only."""
-import os
-from pathlib import Path
 import sys
 
 from playwright.sync_api import expect, sync_playwright
@@ -52,6 +50,8 @@ def handle(req):
         assert req["id"] == task["id"]
         return task
     if action == "checkDir":
+        if req["dir"] == "invalid":
+            raise fixture.CommandError("请输入完整路径")
         assert req["dir"] in (r"E:\空间不足", r"E:\新目录", r"E:\重头下载")
         return dict(exists=True, nonEmpty=False, freeBytes=1 if req["dir"] == r"E:\空间不足" else 20*MIB)
     if action == "taskAction":
@@ -81,19 +81,9 @@ def handle(req):
     raise AssertionError(f"Unexpected operation {action}")
 
 
-def intercept(route):
-    req = route.request
-    if req.url == fixture.ORIGIN + "/api" and req.post_data_json.get("action") == "checkDir":
-        if req.post_data_json["dir"] == "invalid":
-            return route.fulfill(status=400, json={"error": "请输入完整路径"})
-    return fixture.intercept(route)
-
-
 def check(page):
     page.set_default_timeout(5000)
-    page.route("**/*", intercept)
-    page.on("pageerror", lambda error: fixture.errors.append(str(error)))
-    page.goto(fixture.ORIGIN + "/#token=" + fixture.TOKEN)
+    fixture.mount(page, handle)
     click = lambda name: page.get_by_role("button", name=name, exact=True).first.click()
 
     cards = page.locator(".library article")
@@ -142,7 +132,10 @@ def check(page):
         expect(confirm).not_to_be_visible()
         assert [e["op"] for e in edits] == ["pause"]
 
-    new_dir.fill(r"E:\新目录")
+    page.evaluate("path => mockDesktop.selected = path", r"E:\新目录")
+    click("选择文件夹")
+    expect(new_dir).to_have_value(r"E:\新目录")
+    assert page.evaluate("mockDesktop.paths") == [r"E:\空间不足"]
     click("检查并更换")
     expect(confirm).to_contain_text("将校验并复制 1 MB 的断点")
     expect(confirm).to_contain_text("修改后仍保持暂停")
@@ -175,6 +168,8 @@ def check(page):
     origin = page.get_by_role("dialog", name="来源主帖")
     expect(origin).to_contain_text("山间日出 #风光")
     expect(origin.get_by_role("link")).to_have_attribute("href", "https://t.me/c/123456/2")
+    origin.get_by_role("link").click()
+    assert page.evaluate("mockDesktop.opened") == ["https://t.me/c/123456/2"]
     origin.get_by_role("button", name="关闭").first.click()
     expect(dialog).to_be_visible()
     assert file_requests == ["source"]
@@ -203,10 +198,8 @@ def check(page):
 
 
 if __name__ == "__main__":
-    fixture.DIST = Path(os.getenv("TE_UI_DIST", fixture.DIST)).resolve()
     fixture.status.update(stage="READY", authorized=True, online=True, accountId="sample",
                           generation=3, displayName="测试")
-    fixture.handle = handle
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=str(fixture.CHROME) if fixture.CHROME.exists() else None)
         try:

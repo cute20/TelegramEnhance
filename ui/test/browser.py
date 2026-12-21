@@ -7,17 +7,17 @@ from urllib.parse import urlparse
 
 from playwright.sync_api import sync_playwright
 
-DIST = Path(__file__).resolve().parents[1] / "dist"
+DIST = Path(os.getenv("TE_UI_DIST", Path(__file__).resolve().parents[1] / "dist")).resolve()
+DESKTOP_MOCK = Path(__file__).with_name("desktop.js")
 CHROME = Path("C:/Program Files/Google/Chrome/Application/chrome.exe")
-ORIGIN = "http://127.0.0.1:63213"
-TOKEN = "test-session"
+ORIGIN = "https://desk.invalid"
 now = int(time())
 prefs = dict(dir=r"D:\Downloads", dup="skip", parallel=3, reserveMb=1024, cacheMb=512)
 status = dict(
     platform="linux", stage="DISCONNECTED", nativeLoaded=True, nativeVersion="1", apiId=None, hasApiHash=False,
     accountId=None, generation=0, authorized=False, online=False, displayName=None,
     proxy=dict(type="SYSTEM", host="", port=0, username="", hasPassword=False),
-    prefs=prefs, version="2.0", summary=dict(active=0, attention=0)
+    prefs=prefs, version="2.5.0", summary=dict(active=0, attention=0), trayAvailable=True
 )
 channel = dict(id="-100123456", title="自然摄影 · 合集", managed=True)
 
@@ -39,10 +39,20 @@ bulk, failed, lose_response = False, True, True
 scan_case = ""
 
 
+class CommandError(Exception):
+    """A confirmed command failure returned by Rust."""
+
+
+class LostReply(Exception):
+    """An interrupted command with unknown outcome."""
+
+
 def handle(v):
-    global bulk, failed
+    global bulk, failed, lose_response
     action = v["action"]
     calls.append(v)
+    if action == "quit":
+        return dict(ok=True)
     if action == "status":
         return status
     if action == "config":
@@ -148,6 +158,9 @@ def handle(v):
                     ruleHeld=False, hasEntry=False, issue="原文件已失效" if bot else "",
                     files=files, totalFiles=len(files), operationId=v["operationId"])
         tasks.append(task)
+        if lose_response:
+            lose_response = False
+            raise LostReply
         return task
     if action == "lookup":
         return dict(task=next(t for t in tasks if t["operationId"] == v["operationId"]))
@@ -169,26 +182,36 @@ def handle(v):
     raise AssertionError(action)
 
 
-def intercept(route):
-    global lose_response
+def static_asset(route):
     req = route.request
     try:
-        assert req.url.startswith(ORIGIN + "/")
+        assert req.method == "GET" and req.url.startswith(ORIGIN + "/"), req.url
         path = urlparse(req.url).path
-        if path == "/api":
-            assert req.method == "POST" and req.headers["x-session"] == TOKEN
-            body = req.post_data_json
-            result = handle(body)
-            if lose_response and body["action"] == "create":
-                lose_response = False
-                return route.abort()
-            return route.fulfill(json=result)
         asset = DIST / (path[1:] or "index.html")
-        assert asset.resolve().is_relative_to(DIST)
+        assert asset.resolve().is_relative_to(DIST) and asset.is_file(), path
         return route.fulfill(path=asset)
     except Exception as e:
         errors.append(repr(e))
         return route.abort()
+
+
+def mount(page, handler):
+    def invoke(body):
+        try:
+            return {"ok": handler(body)}
+        except CommandError as err:
+            return {"error": str(err)}
+        except LostReply:
+            return {"lost": True}
+        except Exception as err:
+            errors.append(repr(err))
+            raise
+
+    page.route("**/*", static_asset)
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    page.expose_function("__deskInvoke", invoke)
+    page.add_init_script(path=DESKTOP_MOCK)
+    page.goto(ORIGIN + "/index.html")
 
 
 def screen(page, name):
@@ -221,6 +244,30 @@ def cancel_exit(page, location):
     assert not any(c["action"] == "quit" for c in calls)
 
 
+def hidden_startup(page):
+    # Hold the first status reply until a window close request has reached Vue.
+    page.set_default_timeout(4000)
+    page.add_init_script("""
+        Object.defineProperty(document, 'hidden', { value: true })
+        document.addEventListener('readystatechange', () => {
+          if (document.readyState === 'interactive')
+            mockDesktop.holdNext = input => input.action === 'status'
+        })
+    """)
+    mount(page, lambda body: dict(status, trayAvailable=False))
+    page.wait_for_function("!!mockDesktop.release")
+    page.evaluate("mockDesktop.requestQuit()")
+    dialog = page.get_by_role("dialog", name="退出资源台？")
+    dialog.wait_for()
+    page.evaluate("mockDesktop.release()")
+    page.get_by_text("关闭窗口时会询问是否退出应用。").wait_for()
+    assert "托盘" not in dialog.inner_text()
+    dialog.get_by_role("button", name="取消").click()
+    assert page.evaluate("mockDesktop.completed.map(cmd => cmd.action)") == ["status"]
+    assert not errors, errors
+    page.close()
+
+
 def check_media_selection(page):
     main = page.get_by_role("group", name="主帖附件")
     comments = page.get_by_role("group", name="评论区媒体")
@@ -245,17 +292,16 @@ def check_media_selection(page):
 
 def flows(page):
     page.set_default_timeout(4000)
-    page.route("**/*", intercept)
-    page.on("pageerror", lambda e: errors.append(str(e)))
     button = lambda text: page.get_by_role("button", name=text, exact=True)
     click = lambda text: button(text).first.click()
-    page.goto(ORIGIN)
-    page.get_by_text("当前标签页没有本机访问凭证", exact=False).wait_for()
-    assert ".exe" not in page.locator("body").inner_text()
-    assert not calls
-    page.goto(ORIGIN + "/index.html#token=" + TOKEN)
+    mount(page, handle)
     page.get_by_label("API ID").wait_for()
-    assert "#" not in page.url
+    page.get_by_role("link", name="Telegram 开发者页面").click()
+    assert page.evaluate("mockDesktop.opened") == ["https://my.telegram.org"]
+    page.evaluate("mockDesktop.requestQuit()")
+    page.get_by_role("dialog").get_by_text("资源台会在托盘中运行", exact=False).wait_for()
+    click("取消")
+    assert not any(c["action"] == "quit" for c in calls)
     screen(page, "login")
     page.get_by_label("API ID").fill("1234")
     page.get_by_label("API Hash").fill("0" * 32)
@@ -285,6 +331,9 @@ def flows(page):
     page.set_viewport_size(dict(width=1366, height=800))
     click("自动订阅")
     click("新建订阅")
+    click("选择文件夹")
+    assert page.evaluate("mockDesktop.paths") == [prefs["dir"]]
+    assert page.get_by_label("本地目录").input_value() == prefs["dir"]
     page.get_by_label("搜索频道或粘贴链接").fill("@example")
     click("新建下载")
     page.get_by_label("搜索频道或粘贴链接").fill("@other_channel")
@@ -373,6 +422,11 @@ def flows(page):
                    for c in calls[library_start:])
     click("设置")
     button("注销本机登录").wait_for()
+    page.get_by_role("heading", name="应用信息 · 2.5.0").wait_for()
+    page.evaluate("path => mockDesktop.selected = path", r"D:\新位置")
+    click("选择文件夹")
+    assert page.get_by_label("默认保存目录").input_value() == r"D:\新位置"
+    page.get_by_label("默认保存目录").fill(prefs["dir"])
     screen(page, "settings")
     cancel_exit(page, "#sidebar")
     secrets = page.evaluate("JSON.stringify([window.localStorage, window.sessionStorage])")
@@ -404,14 +458,9 @@ def scan_recovery(page):
     page.get_by_label("选择当前已读取的 2 项").wait_for()
     assert file(6).is_checked() and file(5).is_checked()
 
-    def selection_saved(response):
-        if not response.url.endswith("/api"):
-            return False
-        data = response.request.post_data_json
-        return data["action"] == "saveScan" and data["snapshot"]["prepared"]["selected"] == ["comment-5"]
-
-    with page.expect_response(selection_saved):
-        file(6).uncheck()
+    file(6).uncheck()
+    page.wait_for_function("""mockDesktop.completed.some(input =>
+        input.action === 'saveScan' && input.snapshot.prepared?.selected.join() === 'comment-5')""")
     previous = len(tasks)
     page.reload()
     button("下载任务").click()
@@ -434,6 +483,11 @@ def scan_recovery(page):
     page.get_by_text("保留 0 个已选文件", exact=False).wait_for()
     assert not any(file(i).is_checked() for i in [4, 5, 6])
     assert len(tasks) == previous and not errors, errors
+    page.evaluate("mockDesktop.requestQuit()")
+    button("确认退出").click()
+    page.wait_for_function("mockDesktop.completed.some(input => input.action === 'quit')")
+    page.get_by_text("正在保存进度并退出应用…").wait_for()
+    assert calls[-1]["action"] == "quit" and not errors, errors
 
 
 if __name__ == "__main__":
@@ -441,9 +495,10 @@ if __name__ == "__main__":
         browser = p.chromium.launch(executable_path=str(CHROME) if CHROME.exists() else None)
         test = browser.new_page(locale="zh-CN", service_workers="block")
         try:
+            hidden_startup(browser.new_page(locale="zh-CN", service_workers="block"))
             flows(test)
             scan_recovery(test)
-            print(f"Offline browser flows passed ({len(calls)} intercepted API calls).")
+            print(f"Offline desktop flows passed ({len(calls)} simulated commands).")
         except Exception:
             print(errors)
             print(test.locator("body").inner_text()[-1200:])

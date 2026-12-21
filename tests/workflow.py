@@ -1,32 +1,32 @@
-"""Real local HTTP + Vue workflow. Launched only by the isolated Rust browser test."""
+"""Vue desktop commands against the real Rust worker via inherited pipes."""
+import json
 import os
 import sys
 from pathlib import Path
-from urllib.parse import urlsplit
+
 
 from playwright.sync_api import expect, sync_playwright
 
 
-def workflow(browser, url):
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ui" / "test"))
+import browser as fixture
+
+
+def command(payload):
+    print(json.dumps(payload), flush=True)
+    reply = json.loads(sys.stdin.readline())
+    if "error" in reply:
+        raise fixture.CommandError(reply["error"])
+    return reply["ok"]
+
+
+def workflow(browser):
     page = browser.new_page(locale="zh-CN", viewport={"width": 1366, "height": 820})
     page.set_default_timeout(12000)
     errors = []
     page.on("pageerror", lambda _: errors.append("page"))
     page.on("response", lambda response: errors.append(response.status) if response.status >= 400 else None)
-    origin = urlsplit(url)
-    assert origin.scheme == "http" and origin.hostname == "127.0.0.1"
-
-    # Serve every application request directly from Rust, forbid external requests.
-    def local_only(route):
-        target = urlsplit(route.request.url)
-        if (target.scheme, target.netloc) == (origin.scheme, origin.netloc):
-            route.continue_()
-        else:
-            errors.append("non-local request")
-            route.abort()
-
-    page.route("**/*", local_only)
-    page.goto(url)
+    fixture.mount(page, command)
 
     def button(label):
         return page.get_by_role("button", name=label, exact=True)
@@ -46,7 +46,7 @@ def workflow(browser, url):
     expect(dialog).to_contain_text("海岸-01 (1).mp4")
     expect(dialog.get_by_role("button", name="查看位置")).to_be_visible()
     dialog.get_by_label("关闭").click()
-    print("Post selected, transfer completed and collision-safe destination displayed.", flush=True)
+    print("Post selected, transfer completed and collision-safe destination displayed.", file=sys.stderr, flush=True)
 
     button("自动订阅").click()
     button("新建订阅").click()
@@ -60,7 +60,7 @@ def workflow(browser, url):
     button("查看下载记录").click()
     expect(page.get_by_text("还没有下载批次")).to_be_visible()
     assert not errors, errors
-    print("Subscription created and paused. Initial channel history was not queued.", flush=True)
+    print("Subscription created and paused. Initial channel history was not queued.", file=sys.stderr, flush=True)
 
 
 if __name__ == "__main__":
@@ -69,12 +69,10 @@ if __name__ == "__main__":
         chrome_path = str(chrome) if chrome.exists() else None
         browser = playwright.chromium.launch(executable_path=chrome_path)
         try:
-            workflow(browser, os.environ["TE_BROWSER_URL"])
+            workflow(browser)
         except Exception as exc:
-            # Playwright traces can include a caller-provided post URL or the session fragment.
-            report = str(exc)
-            for key in ("TE_TEST_PRIVATE_POST", "TE_BROWSER_URL"):
-                report = report.replace(os.environ[key], "[redacted]")
+            # Playwright traces can include a caller-provided post URL.
+            report = str(exc).replace(os.environ["TE_TEST_PRIVATE_POST"], "[redacted]")
             print(report[:1600], file=sys.stderr)
             sys.exit(1)
         finally:

@@ -1,6 +1,4 @@
 """Offline browser checks for the subscription rollup and individual downloads."""
-import os
-from pathlib import Path
 import re
 import sys
 
@@ -56,9 +54,7 @@ def handle(req):
 
 def check(page):
     page.set_default_timeout(5000)
-    page.route("**/*", fixture.intercept)
-    page.on("pageerror", lambda error: fixture.errors.append(str(error)))
-    page.goto(fixture.ORIGIN + "/#token=" + fixture.TOKEN)
+    fixture.mount(page, handle)
     page.get_by_role("button", name="下载任务", exact=True).click()
     rows = page.locator(".task-list > .item")
     children = page.locator(".batch-list .item")
@@ -95,10 +91,8 @@ def check(page):
 
 
 if __name__ == "__main__":
-    fixture.DIST = Path(os.getenv("TE_UI_DIST", fixture.DIST)).resolve()
     fixture.status.update(stage="READY", authorized=True, online=True, accountId="sample",
                           generation=3, displayName="测试")
-    fixture.handle = handle
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=str(fixture.CHROME) if fixture.CHROME.exists() else None)
         try:

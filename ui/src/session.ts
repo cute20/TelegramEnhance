@@ -1,13 +1,7 @@
 import { computed, nextTick, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { invoke } from '@tauri-apps/api/core'
 import type { Page, Route, Status, Subscription, Task } from './models'
 
-const sessionKey = 'resourceDeskSession'
-const fragment = new URLSearchParams(location.hash.slice(1))
-if (fragment.has('token')) {
-  sessionStorage.setItem(sessionKey, fragment.get('token')!)
-  history.replaceState(null, '', location.pathname + location.search)
-}
-export const token = sessionStorage.getItem(sessionKey)
 export const status = shallowRef<Status>()
 export const route = shallowRef<Route>({ page: 'library' })
 const backStack: { route: Route; focus: HTMLElement | null }[] = []
@@ -24,7 +18,16 @@ export function toast(text: string) {
   }, 5000)
 }
 export function message(reason: unknown) {
+  if (typeof reason === 'string' && reason) return reason
   return reason instanceof Error ? reason.message : '操作未完成，请检查连接。'
+}
+export function openTelegram(event: MouseEvent, nativeUrl?: string) {
+  event.preventDefault()
+  const web = (event.currentTarget as HTMLAnchorElement).getAttribute('href')
+  if (!web) return
+  const plainClick = event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey
+  const url = nativeUrl && status.value?.hasTelegramHandler && plainClick ? nativeUrl : web
+  void invoke('open_telegram', { url }).catch((reason) => toast(message(reason)))
 }
 export const drafts = { download: shallowRef<Route>(), subscription: shallowRef<Route>() }
 export const liveScan = shallowRef<{ id: string; draft: Route; reading: boolean; stop: () => void }>()
@@ -102,6 +105,25 @@ export function confirmAction(title: string, body: string, accept: string): Prom
 }
 
 export class Unconfirmed extends Error {}
+// Cancelling the wait cannot retract an IPC command already running in Rust.
+// A lost acknowledgement must go through the same result check as a timeout.
+async function requestDesktop<T>(input: object, timeout: number, signal?: AbortSignal) {
+  if (signal?.aborted) throw new Error('已停止读取。')
+  let stop!: () => void
+  const interrupted = new Promise<never>((_, reject) => { stop = reject })
+  const timer = setTimeout(stop, timeout)
+  signal?.addEventListener('abort', stop, { once: true })
+  try {
+    return await Promise.race([invoke<T>('desk_api', { input }), interrupted])
+  } catch (reason) {
+    if (signal?.aborted) throw new Error('已停止读取。')
+    if (typeof reason === 'string') throw new Error(reason)
+    throw new Unconfirmed('应用未响应，暂时无法确认操作结果。')
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', stop)
+  }
+}
 // Capture the active identity at component creation. Queued writes and finally blocks
 // must never pick up the identity of a subsequently connected account.
 export function useWorkspaceApi() {
@@ -129,39 +151,16 @@ export async function api<T = { ok: true }>(
   input: object = {},
   signal?: AbortSignal,
 ): Promise<T> {
-  if (!token) throw new Error('请从本机重新打开「Telegram 资源台」，获取有效的访问凭证。')
   const guarded = !publicActions.has(action)
   const { accountId, generation } = status.value ?? {}
   if (guarded && (!accountId || !connected.value)) throw new Error('当前账号未连接，请先在设置中登录。')
   const identityRequired =
     guarded || ['auth', 'resend', 'disconnect', 'logout', 'config', 'connect'].includes(action)
   const payload = identityRequired ? { ...input, action, accountId, generation } : { ...input, action }
-  const timeout = AbortSignal.timeout(action === 'status' ? 12000 : 120000)
-  let response: Response, data
-  try {
-    response = await fetch('/api', {
-      method: 'POST',
-      credentials: 'omit',
-      cache: 'no-store',
-      redirect: 'error',
-      signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
-      headers: { 'Content-Type': 'application/json', 'X-Session': token },
-      body: JSON.stringify(payload),
-    })
-    if (response.status !== 413) data = await response.json()
-  } catch {
-    if (signal?.aborted) throw new Error('已停止读取。')
-    throw new Unconfirmed('本机服务未响应，暂时无法确认操作结果。')
-  }
+  const data = await requestDesktop<T>(payload, action === 'status' ? 12000 : 120000, signal)
   if (guarded && (status.value?.accountId !== accountId || status.value?.generation !== generation))
     throw new Error('账号连接已变化，请重新核对内容。')
-  if (response.status === 413) throw new Error('本次选帖内容过多，请分段选择较小的日期范围。')
-  if (!response.ok)
-    throw new Error(
-      data?.error ||
-        (response.status === 401 ? '本机访问凭证已失效，请从本机重新打开「Telegram 资源台」。' : '操作未完成，请重试。'),
-    )
-  return data as T
+  return data
 }
 
 let statusSequence = 0
@@ -170,14 +169,15 @@ export async function refresh() {
   try {
     const fresh = await api<Status>('status')
     if (seq !== statusSequence) return
-    if (!fresh.prefs || !fresh.proxy || !fresh.stage) throw new Error('无法确认服务状态，请重新启动资源台。')
+    if (!fresh.prefs || !fresh.proxy || !fresh.stage) throw new Error('无法读取应用状态，请重新启动资源台。')
     if (
       status.value?.generation !== fresh.generation ||
       status.value?.accountId !== fresh.accountId ||
       (status.value?.authorized !== fresh.authorized && fresh.authorized)
     ) {
       const last = sessionStorage.getItem('last:' + fresh.accountId)
-      question.value?.done(false)
+      // A tray quit request may arrive before the first status reply.
+      if (status.value) question.value?.done(false)
       drafts.download.value = undefined
       liveScan.value = undefined
       drafts.subscription.value = undefined
