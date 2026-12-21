@@ -104,7 +104,7 @@ fn minute(s: &str) -> Result<i64> {
 fn filter_terms(filter: &str) -> BTreeSet<String> {
     filter.split_whitespace().map(str::to_lowercase).collect()
 }
-fn matches_filter(body: &str, filter: &str) -> bool {
+pub(crate) fn matches_filter(body: &str, filter: &str) -> bool {
     if filter.is_empty() {
         return true;
     }
@@ -277,7 +277,7 @@ impl Rule {
             at + (start - second).rem_euclid(86400)
         }
     }
-    fn same_filter(&self, r: &Self) -> bool {
+    pub(crate) fn same_filter(&self, r: &Self) -> bool {
         self.range == r.range
             && self.main == r.main
             && self.comments == r.comments

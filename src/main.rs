@@ -5,10 +5,16 @@
 
 mod app;
 mod bot_recovery;
+#[cfg(not(feature = "native-gui"))]
 mod desktop;
+#[cfg(feature = "native-gui")]
+mod gui;
+#[cfg(feature = "native-gui")]
+use gui as desktop;
 mod destination;
 mod engine;
 mod library;
+mod links;
 mod reader;
 mod rules;
 mod store;

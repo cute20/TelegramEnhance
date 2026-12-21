@@ -1,16 +1,18 @@
 [package]
 name = "telegram-enhance"
-version = "2.5.0"
+version = "2.6.0"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
 
 [features]
-default = ["custom-protocol"]
-custom-protocol = ["tauri/custom-protocol"]
+default = ["native-gui"]
+native-gui = ["dep:egui","dep:egui-winit","dep:winit","dep:egui_software_backend","dep:softbuffer","dep:bytemuck", "dep:image", "dep:tray-icon", "dep:notify-rust", "dep:tauri-winres"]
+custom-protocol = ["dep:tauri", "tauri/custom-protocol", "dep:tauri-build", "dep:tauri-plugin-notification", "dep:tauri-plugin-autostart"]
 
 [build-dependencies]
-tauri-build = "2"
+tauri-build = {version="2", optional=true}
+tauri-winres = {version="0.3", optional=true}
 
 [dependencies]
 anyhow = "1"
@@ -26,8 +28,17 @@ serde = { version="1", features=["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 tokio = { version="1", features=["full"] }
-tauri = { version = "2", features = ["tray-icon"] }
-tauri-plugin-notification = "2"
+egui = { version = "0.33", optional = true }
+winit = { version = "0.30", default-features = false, features = ["rwh_06"], optional = true }
+egui-winit = { version = "0.33", default-features = false, features = ["clipboard","x11","wayland"], optional = true }
+egui_software_backend = { version = "0.0.2", default-features = false, features = ["std"], optional = true }
+softbuffer = { version = "0.4", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"], optional = true }
+bytemuck = { version = "1", optional = true }
+image = {version="0.25", default-features=false, features=["png","jpeg","webp","gif"], optional=true}
+tray-icon = {version="0.27", default-features=false, features=["ksni"], optional=true}
+notify-rust = {version="4", optional=true}
+tauri = { version = "2", features = ["tray-icon"], optional=true }
+tauri-plugin-notification = {version="2", optional=true}
 url = "2"
 uuid = { version="1", features=["v4"] }
 tempfile = "3"
@@ -38,9 +49,12 @@ windows-sys = { version="0.61", features=["Win32_Foundation","Win32_Security_Cry
 rfd = { version = "0.15", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-tauri-plugin-autostart = "2"
+tauri-plugin-autostart = {version="2", optional=true}
 chacha20poly1305 = "0.10"
 rustix = { version="1", features=["fs", "process"] }
 
 [profile.release]
 strip = true
+
+[profile.dev.package.egui_software_backend]
+opt-level = 3

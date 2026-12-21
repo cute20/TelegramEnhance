@@ -64,11 +64,8 @@ Invoke-BuildStep 'tar.exe' @('-xf',$tdlib,'-C',$tools,'package/libtdjson.so','pa
 $env:PATH = "$tools\ziglang;$tools;$env:PATH"
 $env:CARGO_ZIGBUILD_CACHE_DIR = "$tools\zigbuild"
 $env:ZIG_GLOBAL_CACHE_DIR = "$tools\zig-cache"
-. "$PSScriptRoot\sysroot.ps1"
-
-# Tauri embeds ui/dist in the release binary.
-Invoke-BuildStep 'pnpm.cmd' @('--dir','ui','install','--frozen-lockfile')
-Invoke-BuildStep 'pnpm.cmd' @('--dir','ui','build')
+# The native GUI loads the desktop graphics libraries at runtime. Zig
+# supplies the glibc baseline for Ubuntu 22.04 and newer amd64 desktops.
 Invoke-BuildStep 'cargo' @('zigbuild','--release','--locked','--target',"$target.2.35")
 
 $name = "telegram-enhance_$($env:APP_VERSION)-1_amd64.deb"

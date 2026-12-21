@@ -1,19 +1,19 @@
 # 构建与验证
 
-[返回首页](../README.md) · [使用指南](guide.md) · [前端说明](../ui/README.md) · [桌面接口](../API.md) · [第三方依赖](../NOTICE.md)
+[返回首页](../README.md) · [使用指南](guide.md) · [桌面接口](../API.md) · [第三方依赖](../NOTICE.md)
 
-桌面版使用 Rust 连接 Telegram、管理任务并写入文件。Tauri 2 在独立窗口中加载内嵌的 Vue 3 界面。启动时不会打开浏览器或监听本机服务端口。
+桌面版使用 Rust 连接 Telegram、管理任务并写入文件。界面使用 egui、winit 和 softbuffer。默认构建无需 Node.js、WebView2 或 WebKitGTK。托盘启动时不会创建窗口，关闭窗口时释放渲染器和图片纹理。
 
 ## 开发环境
 
-在 Windows x64 上安装 Rust stable、Node.js 22.12+ 和 pnpm 11。根据 Rust 工具链准备对应的编译工具。
+在 Windows x64 上安装 Rust stable。根据 Rust 工具链准备对应的编译工具。
 
 - **MSVC** 需要 C++ 构建工具和 Windows SDK。
 - **GNU** 需要 MinGW 的 `windres`。可将其加入 `PATH`，将 w64devkit 放在与 `CARGO_HOME` 同级的目录，或指定 `W64DEVKIT_HOME`。
 
 ## 本地运行
 
-在项目根目录打开 PowerShell。首次运行或修改前端代码后，请先准备开发资源。仅修改 Rust 代码时，可直接执行第二行。
+在项目根目录打开 PowerShell。首次运行先准备 TDLib，此后直接使用 Cargo。
 
 ```powershell
 .\build.cmd -PrepareOnly
@@ -31,38 +31,28 @@ cargo run --locked
 | Windows x64 | `.\build.cmd` | `out-windows\TelegramEnhance_<版本>_x64-setup.exe` |
 | Ubuntu 桌面版 amd64 | `.\build-ubuntu.cmd` | `out-ubuntu\telegram-enhance_<版本>-1_amd64.deb` |
 
-**Windows** 脚本运行测试，下载并校验 NSIS 和 WebView2 引导程序，然后构建安装包。安装更新前先在侧栏点「退出应用」。
+**Windows** 脚本运行测试，下载并校验 NSIS，然后构建安装包。安装更新前先在侧栏点「退出应用」。
 
-**Ubuntu** 脚本通过 rustup 添加 Linux 编译目标，下载并校验 Zig、[cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild)、[nFPM](https://nfpm.goreleaser.com/docs/configuration/)、GTK/WebKitGTK 交叉编译依赖和 Linux 版 TDLib。工具缓存在 `target\ubuntu`，无需安装 Ubuntu、WSL 或 Docker。交叉编译不会运行 Ubuntu 程序，也不会更新 Windows 发布目录。
+**Ubuntu** 脚本通过 rustup 添加 Linux 编译目标，下载并校验 Zig、[cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild)、[nFPM](https://nfpm.goreleaser.com/docs/configuration/) 和 Linux 版 TDLib。工具缓存在 `target\ubuntu`，无需安装 Ubuntu、WSL 或 Docker。交叉编译不会运行 Ubuntu 程序，也不会更新 Windows 发布目录。
 
 ## 测试
 
-准备开发资源后，可单独运行前端和 Rust 测试。
-
 ```powershell
-pnpm.cmd --dir ui test
 cargo test --locked
-```
-
-测试使用隔离目录和模拟的 Telegram 回执，无需正式账号。原生测试覆盖加载、授权准备、本机模拟代理握手和关闭。真实频道权限与机器人响应需登录后核验。
-
-### 界面与桌面集成
-
-需要 Python 3.10+、Playwright 和 Chrome 或 Playwright Chromium。前七个脚本通过模拟桌面命令验证交互。`desktop_workflow` 使用真实的 Rust 工作线程和文件写入，仅模拟 Telegram 网络。
-
-```powershell
-python ui/test/browser.py
-python ui/test/continuity.py
-python ui/test/gallery.py
-python ui/test/library_recovery.py
-python ui/test/rule_posts.py
-python ui/test/task_recovery.py
-python ui/test/task_groups.py
-cargo test --locked desktop_workflow -- --ignored --nocapture
-```
-
-生成 Windows 安装包后，在临时目录模拟安装布局，检查内嵌界面、原生通信、托盘、单实例和退出。
-
-```powershell
+cargo clippy --locked --all-targets -- -D warnings
 python tests/packaged.py
+```
+
+前两条检查 Rust 代码和原生界面。原生工作区测试使用模拟账号和临时数据库，渲染各个页面并检查账号切换时的回执隔离。将环境变量 `NATIVE_TEST_SCREENSHOTS` 设为 `1` 可将测试截图输出到 `target/native-preview`。
+
+最后一条需要 Windows、Python 3 和已构建的 release 程序。脚本在临时目录中模拟安装布局，检查 TDLib、单实例、托盘启动、关闭与重新打开窗口、退出和私有工作集。测试不使用真实账号，无法代表登录并下载时的内存占用。
+
+## 旧版兼容
+
+2.5 的 Tauri 和 Vue 界面仍可按需编译，默认构建不包含它们。仅在需要对照旧版时准备 Node.js 22.12+ 和 pnpm 11，再执行以下命令。不要将旧界面的开发程序交给原生安装脚本。
+
+```powershell
+pnpm.cmd --dir ui install --frozen-lockfile
+pnpm.cmd --dir ui build
+cargo run --locked --no-default-features --features custom-protocol
 ```

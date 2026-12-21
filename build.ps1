@@ -7,14 +7,11 @@ function Invoke-CheckedBuild {
     if ($LASTEXITCODE -ne 0) { throw "$Tool $Options failed with exit code $LASTEXITCODE" }
 }
 & "$PSScriptRoot\native.ps1"
-Invoke-CheckedBuild 'pnpm.cmd' @('--dir','ui','install','--frozen-lockfile')
-Invoke-CheckedBuild 'pnpm.cmd' @('--dir','ui','build')
 if ($PrepareOnly) {
-    Write-Host 'Development assets ready. Run cargo run --locked'
+    Write-Host 'TDLib ready. Run cargo run --locked'
     return
 }
 if (!$SkipTests) {
-    Invoke-CheckedBuild 'pnpm.cmd' @('--dir','ui','test')
     $oldNativeCheck = $env:REQUIRE_TDLIB
     try {
         $env:REQUIRE_TDLIB = '1'

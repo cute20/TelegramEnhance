@@ -1,5 +1,9 @@
 # Desktop command protocol
 
+## Native desktop 2.6
+
+The default Rust GUI in `src/gui` uses egui and winit. It calls `App::call` in process on Tokio. No browser, network listener or Tauri IPC is needed. The command bodies below still describe the business API. `Api::send` attaches the current identity and generation, and the desktop discards stale replies on session changes. Directory selection, Telegram links and exit confirmation are native actions. The tray and worker stay alive independently of the window.
+
 ## Desktop release 2.5
 
 The embedded interface calls Rust through Tauri 2 IPC. The application exposes no network endpoint.

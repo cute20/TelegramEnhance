@@ -15,7 +15,7 @@ SetDateSave off
 !define PROFILE_BASE "$LOCALAPPDATA\TelegramEnhance"
 !define /math UTF8_CAPACITY ${NSIS_MAX_STRLEN} * 4
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\TelegramEnhance"
-!define WEBVIEW_KEY "Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+!define APP_ID "io.github.cute20.telegramenhance"
 
 Name "${TITLE}"
 OutFile "target\windows\TelegramEnhance_${VERSION}_x64-setup.exe"
@@ -64,6 +64,7 @@ Function .onInit
     Abort
   ${EndIf}
   SetShellVarContext current
+  SetRegView 64
   StrCpy $INSTDIR "${DEST}"
   ${If} ${FileExists} "$INSTDIR\*.*"
   ${AndIfNot} ${FileExists} "$INSTDIR\installed.flag"
@@ -169,20 +170,6 @@ Function SaveProfile
     Abort
 FunctionEnd
 
-; Per-machine WebView2 uses the 32-bit registry view on Windows x64.
-Function DetectWebView
-  SetRegView 32
-  ReadRegStr $0 HKLM "${WEBVIEW_KEY}" "pv"
-  ${If} $0 == ""
-  ${OrIf} $0 == "0.0.0.0"
-    ReadRegStr $0 HKCU "${WEBVIEW_KEY}" "pv"
-  ${EndIf}
-  ${If} $0 == "0.0.0.0"
-    StrCpy $0 ""
-  ${EndIf}
-  SetRegView 64
-FunctionEnd
-
 ; Windows desktop notifications use the AppUserModelID on the Start menu link.
 !macro AppShortcut link
   CreateShortcut "${link}" "$INSTDIR\TelegramEnhance.exe"
@@ -207,20 +194,6 @@ FunctionEnd
 
 Section "安装"
   !insertmacro CheckStopped
-  Call DetectWebView
-  ${If} $0 == ""
-    MessageBox MB_YESNO|MB_ICONQUESTION "资源台需要 Microsoft Edge WebView2 运行时。现在通过微软安装程序联网安装吗？" /SD IDNO IDYES installWebView
-    Abort
-    installWebView:
-    InitPluginsDir
-    File "/oname=$PLUGINSDIR\MicrosoftEdgeWebview2Setup.exe" "target\windows\MicrosoftEdgeWebview2Setup.exe"
-    ExecWait '"$PLUGINSDIR\MicrosoftEdgeWebview2Setup.exe" /silent /install' $1
-    Call DetectWebView
-    ${If} $0 == ""
-      MessageBox MB_ICONSTOP|MB_OK "未能安装 WebView2。请检查网络连接，或先安装 Microsoft WebView2 运行时再重试。" /SD IDOK
-      Abort
-    ${EndIf}
-  ${EndIf}
 
   SetOutPath "$INSTDIR"
   ClearErrors
@@ -233,9 +206,11 @@ Section "安装"
   FileClose $0
   File /oname=TelegramEnhance.exe "target\release\telegram-enhance.exe"
   File "native\tdjson.dll"
-  !ifdef WEBVIEW2_LOADER
-    File "target\release\WebView2Loader.dll"
-  !endif
+  ; Only retire the previous app's private loader. Keep the user's profile
+  ; and the system browser runtime used by other applications.
+  ${If} ${FileExists} "$INSTDIR\WebView2Loader.dll"
+    Delete "$INSTDIR\WebView2Loader.dll"
+  ${EndIf}
   File /oname=LICENSE.txt "LICENSE"
   File /oname=LICENSE-prebuilt-tdlib.txt "native\LICENSE"
   File "NOTICE.md"

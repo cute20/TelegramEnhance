@@ -46,6 +46,16 @@ fn post() -> Value {
     })
 }
 
+#[cfg(feature = "native-gui")]
+pub(crate) fn native_fixture(root: &Path) -> Result<(Arc<App>, Value)> {
+    let remote = Arc::new(OfflineTelegram {
+        link: "https://t.me/c/987654321/42".into(),
+        comment_calls: AtomicUsize::new(0),
+        completed: AtomicUsize::new(0),
+    });
+    Ok((App::new(root.join("data"), remote)?, post()))
+}
+
 #[async_trait::async_trait]
 impl Remote for OfflineTelegram {
     fn session(&self) -> Result<Session> {
@@ -65,7 +75,12 @@ impl Remote for OfflineTelegram {
         ensure!(g == 1);
         match v["action"].as_str().unwrap_or_default() {
             "post" => {
-                ensure!(v["source"] == self.link, "The post input was not preserved");
+                ensure!(
+                    v["source"] == self.link
+                        || (v["chatId"] == channel()["id"]
+                            && v["messageId"] == post()["messageId"]),
+                    "The post input was not preserved"
+                );
                 Ok(post())
             }
             "resolve" => {

@@ -6,11 +6,13 @@
 <p align="center">按频道、标签或文件名查找 Telegram 主帖和评论里的媒体，预览大图，一键打开原帖。</p>
 
 <p align="center">
-  <a href="https://github.com/cute20/TelegramEnhance/releases/download/v2.5.0/TelegramEnhance_2.5.0_x64-setup.exe"><strong>Windows x64 安装包</strong></a> ·
-  <a href="https://github.com/cute20/TelegramEnhance/releases/download/v2.5.0/telegram-enhance_2.5.0-1_amd64.deb"><strong>Ubuntu amd64 安装包</strong></a> ·
-  <a href="https://github.com/cute20/TelegramEnhance/releases/tag/v2.5.0">v2.5.0 更新说明</a> ·
+  <a href="https://github.com/cute20/TelegramEnhance/releases/download/v2.6.0/TelegramEnhance_2.6.0_x64-setup.exe"><strong>Windows x64 安装包</strong></a> ·
+  <a href="https://github.com/cute20/TelegramEnhance/releases/download/v2.6.0/telegram-enhance_2.6.0-1_amd64.deb"><strong>Ubuntu amd64 安装包</strong></a> ·
+  <a href="https://github.com/cute20/TelegramEnhance/releases/tag/v2.6.0">v2.6.0 更新说明</a> ·
   <a href="https://github.com/cute20/TelegramEnhance/blob/main/docs/guide.md">使用指南</a>
 </p>
+
+<p align="center">原生 Rust 桌面版 · 关闭窗口即可释放界面内存，下载和订阅在托盘继续运行。</p>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/library-dark.jpg">
@@ -26,4 +28,4 @@
 
 [从源码构建](docs/build.md) · [桌面接口](API.md) · [开源许可](LICENSE) · [第三方依赖](NOTICE.md)
 
-<sub>截图使用演示数据，示例照片来自 <a href="https://unsplash.com/license">Unsplash</a>。</sub>
+<sub>界面示例来自 v2.5.0，v2.6.0 已改用原生控件。截图使用演示数据，示例照片来自 <a href="https://unsplash.com/license">Unsplash</a>。</sub>

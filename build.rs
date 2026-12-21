@@ -23,6 +23,20 @@ fn main() {
             unsafe { env::set_var("PATH", env::join_paths(paths).unwrap()) }
         }
     }
-    println!("cargo:rerun-if-changed=ui/dist");
-    tauri_build::build();
+    #[cfg(feature = "native-gui")]
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        println!("cargo:rerun-if-changed=icons/icon.ico");
+        tauri_winres::WindowsResource::new()
+            .set_icon("icons/icon.ico")
+            .set("ProductName", "TelegramEnhance")
+            .set("FileDescription", "Telegram 资源台")
+            .set("ProductVersion", env!("CARGO_PKG_VERSION"))
+            .compile()
+            .expect("无法生成 Windows 图标和版本信息");
+    }
+    #[cfg(not(feature = "native-gui"))]
+    {
+        println!("cargo:rerun-if-changed=ui/dist");
+        tauri_build::build();
+    }
 }
